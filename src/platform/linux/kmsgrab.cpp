@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 
 // platform includes
 #include <drm_fourcc.h>
@@ -722,7 +723,8 @@ namespace platf {
        * @param name DRM property name to search for.
        * @return Property value when the property exists.
        */
-      std::optional<std::uint64_t> prop_value_by_name(const std::vector<std::pair<prop_t, std::uint64_t>> &props, std::string_view name) {
+      template<class Props>
+      std::optional<std::uint64_t> prop_value_by_name(const Props &props, std::string_view name) {
         for (auto &[prop, val] : props) {
           if (prop->name == name) {
             return val;
@@ -855,6 +857,37 @@ namespace platf {
       }
 
       /**
+       * @brief Return DRM object properties, fetching each property's metadata only once.
+       *
+       * Property metadata never changes for a device, so per-frame callers only pay for one ioctl reading the values.
+       *
+       * @param id DRM object ID.
+       * @param type DRM object type.
+       * @return Cached property metadata, owned by the card, and the current values.
+       */
+      std::vector<std::pair<const drmModePropertyRes *, std::uint64_t>> cached_props(std::uint32_t id, std::uint32_t type) {
+        obj_prop_t obj_prop = drmModeObjectGetProperties(fd.el, id, type);
+        if (!obj_prop) {
+          return {};
+        }
+
+        std::vector<std::pair<const drmModePropertyRes *, std::uint64_t>> props;
+        props.reserve(obj_prop->count_props);
+
+        for (auto x = 0; x < obj_prop->count_props; ++x) {
+          auto &prop = prop_cache[obj_prop->props[x]];
+          if (!prop) {
+            prop.reset(drmModeGetProperty(fd.el, obj_prop->props[x]));
+          }
+          if (prop) {
+            props.emplace_back(prop.get(), obj_prop->prop_values[x]);
+          }
+        }
+
+        return props;
+      }
+
+      /**
        * @brief Return DRM plane properties.
        *
        * @param id DRM plane ID.
@@ -924,6 +957,7 @@ namespace platf {
       file_t fd;  ///< DRM card file descriptor.
       file_t render_fd;  ///< Render fd.
       plane_res_t plane_res;  ///< Plane res.
+      std::unordered_map<std::uint32_t, prop_t> prop_cache;  ///< Property metadata by property ID, filled on first use.
     };
 
     /**
@@ -1354,7 +1388,7 @@ namespace platf {
         std::optional<std::uint64_t> prop_src_w;
         std::optional<std::uint64_t> prop_src_h;
 
-        auto props = card.plane_props(cursor_plane_id);
+        auto props = card.cached_props(cursor_plane_id, DRM_MODE_OBJECT_PLANE);
         for (auto &[prop, val] : props) {
           if (prop->name == "CRTC_X"sv) {
             prop_crtc_x = val;
@@ -1526,7 +1560,7 @@ namespace platf {
       inline capture_e refresh(file_t *file, egl::surface_descriptor_t *sd, std::optional<std::chrono::steady_clock::time_point> &frame_timestamp) {
         // Check for a change in HDR metadata
         if (connector_id) {
-          auto connector_props = card.connector_props(*connector_id);
+          auto connector_props = card.cached_props(*connector_id, DRM_MODE_OBJECT_CONNECTOR);
           if (hdr_metadata_blob_id != card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
             BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
             return capture_e::reinit;
@@ -1535,6 +1569,7 @@ namespace platf {
 
         plane_t plane = drmModeGetPlane(card.fd.el, plane_id);
         frame_timestamp = std::chrono::steady_clock::now();
+        last_fb_id = plane->fb_id;
 
         auto fb = card.fb(plane.get());
         if (!fb) {
@@ -1587,6 +1622,39 @@ namespace platf {
         return capture_e::ok;
       }
 
+      /**
+       * @brief Check whether the primary plane is scanning out a different framebuffer than the last capture.
+       *
+       * @return True when a new framebuffer was flipped in, or when the plane query fails so capture can report it.
+       */
+      bool has_new_framebuffer() {
+        plane_t plane = drmModeGetPlane(card.fd.el, plane_id);
+        return !plane || plane->fb_id != last_fb_id;
+      }
+
+      /**
+       * @brief Wait until the compositor flips a new framebuffer, bounded by the frame interval.
+       *
+       * Capturing right after a flip instead of at a fixed timer phase removes up to one frame of latency.
+       * The capture still happens at the deadline when nothing changes, so static content keeps streaming.
+       *
+       * @param last_capture Time the previous frame was captured.
+       */
+      void wait_for_new_framebuffer(std::chrono::steady_clock::time_point last_capture) {
+        const auto earliest = last_capture + delay * 3 / 4;
+        const auto deadline = last_capture + delay * 5 / 4;
+
+        std::this_thread::sleep_until(earliest);
+        while (std::chrono::steady_clock::now() < deadline) {
+          if (has_new_framebuffer()) {
+            return;
+          }
+          std::this_thread::sleep_for(SCANOUT_POLL_INTERVAL);
+        }
+      }
+
+      static constexpr auto SCANOUT_POLL_INTERVAL = 500us;  ///< Primary plane polling period while waiting for a flip.
+
       mem_type_e mem_type;  ///< Mem type.
 
       std::chrono::nanoseconds delay;  ///< Delay before the timer task becomes eligible to run.
@@ -1597,6 +1665,7 @@ namespace platf {
       int img_offset_y;  ///< Img offset y.
 
       int plane_id;  ///< Plane ID.
+      std::uint32_t last_fb_id {};  ///< Framebuffer scanned out by the primary plane at the last capture.
       int crtc_id;  ///< Crtc ID.
       int crtc_index;  ///< Crtc index.
 
@@ -1662,12 +1731,11 @@ namespace platf {
       }
 
       capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
+        auto last_capture = std::chrono::steady_clock::now() - delay;
 
         while (true) {
-          platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
+          wait_for_new_framebuffer(last_capture);
+          last_capture = std::chrono::steady_clock::now();
 
           std::shared_ptr<platf::img_t> img_out;
           auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
@@ -1928,12 +1996,11 @@ namespace platf {
       }
 
       capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) {
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
+        auto last_capture = std::chrono::steady_clock::now() - delay;
 
         while (true) {
-          platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
+          wait_for_new_framebuffer(last_capture);
+          last_capture = std::chrono::steady_clock::now();
 
           std::shared_ptr<platf::img_t> img_out;
           auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
