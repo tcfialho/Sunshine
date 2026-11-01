@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <format>
@@ -29,6 +30,37 @@ extern boost::log::sources::severity_logger<int> fatal;  ///< Fatal.
 #ifdef SUNSHINE_TESTS
 extern boost::log::sources::severity_logger<int> tests;
 #endif
+
+namespace logging {
+  inline int active_min_log_level = 0;  ///< Minimum severity accepted by the sink, mirrored for cheap call-site checks.
+
+  /**
+   * @brief Check whether a record written to a logger could pass the sink filter.
+   *
+   * Boost.Log builds the whole record before the sink filter rejects it, which is costly on per-frame paths.
+   *
+   * @param logger Logger the record would be written to.
+   * @return False only for Sunshine severity loggers below the active minimum level.
+   */
+  inline bool would_log(const boost::log::sources::severity_logger<int> &logger) {
+    static const std::array loggers {&verbose, &debug, &info, &warning, &error, &fatal};
+    for (int level = 0; level < static_cast<int>(loggers.size()); ++level) {
+      if (&logger == loggers[level]) {
+        return level >= active_min_log_level;
+      }
+    }
+    return true;
+  }
+}  // namespace logging
+
+#undef BOOST_LOG
+/**
+ * @brief Write a log record, skipping record construction for loggers below the active minimum level.
+ */
+#define BOOST_LOG(logger) \
+  if (!::logging::would_log(logger)) { \
+  } else \
+    BOOST_LOG_STREAM(logger)
 
 #include "config.h"
 #include "stat_trackers.h"

@@ -175,6 +175,7 @@ namespace logging {
 
     sink->locked_backend()->add_stream(boost::make_shared<std::ofstream>(log_file));
     sink->set_filter(severity >= min_log_level);
+    active_min_log_level = min_log_level;
     sink->set_formatter(&formatter);
 
     // Prevent the async sink's background thread from dying on backend exceptions.
@@ -203,6 +204,12 @@ namespace logging {
       av_log_set_level(AV_LOG_DEBUG);
     }
     av_log_set_callback([](void *ptr, int level, const char *fmt, va_list vl) {
+      // Skip formatting messages the sink would drop; FFmpeg calls this for every level regardless of av_log_set_level()
+      const int severity_level = level <= AV_LOG_WARNING ? 3 : level <= AV_LOG_INFO ? 2 : level <= AV_LOG_VERBOSE ? 1 : 0;
+      if (severity_level < active_min_log_level) {
+        return;
+      }
+
       static int print_prefix = 1;
       char buffer[1024];
 
