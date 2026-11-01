@@ -710,6 +710,28 @@ namespace egl {
      */
     int draw_programs_to_buffers(GLenum attachments[], gl::frame_buf_t &fb, int count, bool is_yuv444);
 
+    /**
+     * @brief Re-render only the cursor area of the output planes from the cursor-blended texture.
+     *
+     * @param attachments Framebuffer attachments to bind.
+     * @param fb Framebuffer object to bind or update.
+     * @param count Number of output planes to draw.
+     * @param is_yuv444 Whether to render three YUV444 planes instead of NV12 planes.
+     * @return 0 when all draw calls complete; nonzero on OpenGL failure.
+     */
+    int draw_cursor_region_to_buffers(GLenum attachments[], gl::frame_buf_t &fb, int count, bool is_yuv444);
+
+    /**
+     * @brief Copy the source pixels around the cursor into the blend texture and compute the output scissor.
+     *
+     * Avoids copying the whole frame just to blend a cursor of a few dozen pixels.
+     *
+     * @param img Captured image carrying the cursor position and size.
+     * @param texture Source texture of the captured frame.
+     * @return False when the cursor is entirely outside the frame.
+     */
+    bool prepare_cursor_region(const img_descriptor_t &img, int texture);
+
     // Make an area of the image black
     /**
      * @brief Clear the render target to a blank frame.
@@ -774,6 +796,9 @@ namespace egl {
 
     // Store latest cursor for load_vram
     std::uint64_t serial;  ///< Serial.
+
+    bool has_cursor_region = false;  ///< Whether the current frame needs the cursor area re-rendered after conversion.
+    std::array<int, 4> cursor_scissor {};  ///< Cursor area in full-resolution output pixels: x, y, width, height.
   };
 
   /**

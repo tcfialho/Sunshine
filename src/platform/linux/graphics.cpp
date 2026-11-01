@@ -3,6 +3,8 @@
  * @brief Definitions for graphics related functions.
  */
 // standard includes
+#include <algorithm>
+#include <cmath>
 #include <fcntl.h>
 #include <future>
 #include <stdexcept>
@@ -628,7 +630,9 @@ namespace egl {
       return std::nullopt;
     }
 
-    if (!gladLoadGLContext(&gl::ctx, eglGetProcAddress)) {
+    // GL entry points from eglGetProcAddress are context-independent dispatch stubs (libglvnd), so loading them
+    // once avoids re-running glad's extension scan for every context created during encoder probing
+    if (!gl::ctx.GetString && !gladLoadGLContext(&gl::ctx, eglGetProcAddress)) {
       BOOST_LOG(error) << "Couldn't load OpenGL library"sv;
       return std::nullopt;
     }
@@ -1412,6 +1416,12 @@ namespace egl {
       loaded_texture = texture;
     }
 
+    has_cursor_region = false;
+    if (img.data && !copy && !prepare_cursor_region(img, texture)) {
+      // The cursor is entirely off screen, so there is nothing to blend
+      return;
+    }
+
     if (img.data) {
       GLenum attachment = GL_COLOR_ATTACHMENT0;
 
@@ -1420,17 +1430,6 @@ namespace egl {
       // For NV12 cursor program index is 2, for YUV444 it's 3
       const int cursor_program = is_yuv444 ? 3 : 2;
       gl::ctx.UseProgram(program[cursor_program].handle());
-
-      // When a copy has already been made...
-      if (!copy) {
-        gl::ctx.BindTexture(GL_TEXTURE_2D, texture);
-        gl::ctx.DrawBuffers(1, &attachment);
-
-        gl::ctx.Viewport(0, 0, in_width, in_height);
-        gl::ctx.DrawArrays(GL_TRIANGLES, 0, 3);
-
-        loaded_texture = tex[0];
-      }
 
       gl::ctx.BindTexture(GL_TEXTURE_2D, tex[1]);
       if (serial != img.serial) {
@@ -1459,6 +1458,67 @@ namespace egl {
       gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
       gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, 0);
     }
+  }
+
+  bool sws_t::prepare_cursor_region(const img_descriptor_t &img, int texture) {
+    const int cursor_x0 = std::max(img.x, 0);
+    const int cursor_y0 = std::max(img.y, 0);
+    const int cursor_x1 = std::min(img.x + img.width, in_width);
+    const int cursor_y1 = std::min(img.y + img.height, in_height);
+    if (cursor_x0 >= cursor_x1 || cursor_y0 >= cursor_y1) {
+      return false;
+    }
+
+    const double scale_x = static_cast<double>(out_width) / in_width;
+    const double scale_y = static_cast<double>(out_height) / in_height;
+
+    // Grow the output area so chroma subsampling and filtering at its edges stay inside the refreshed pixels
+    constexpr int OUTPUT_MARGIN = 2;
+    const int out_x0 = std::max(0, offsetX + static_cast<int>(std::floor(cursor_x0 * scale_x)) - OUTPUT_MARGIN);
+    const int out_y0 = std::max(0, offsetY + static_cast<int>(std::floor(cursor_y0 * scale_y)) - OUTPUT_MARGIN);
+    const int out_x1 = offsetX + static_cast<int>(std::ceil(cursor_x1 * scale_x)) + OUTPUT_MARGIN;
+    const int out_y1 = offsetY + static_cast<int>(std::ceil(cursor_y1 * scale_y)) + OUTPUT_MARGIN;
+    cursor_scissor = {out_x0, out_y0, out_x1 - out_x0, out_y1 - out_y0};
+
+    // The source pixels sampled by that output area, with room for the downscale filter footprint
+    const int input_margin = 4 * static_cast<int>(std::ceil(std::max(1.0 / scale_x, 1.0 / scale_y))) + 4;
+    const int copy_x0 = std::max(0, cursor_x0 - input_margin);
+    const int copy_y0 = std::max(0, cursor_y0 - input_margin);
+    const int copy_x1 = std::min(in_width, cursor_x1 + input_margin);
+    const int copy_y1 = std::min(in_height, cursor_y1 + input_margin);
+
+    auto framebuf = gl::frame_buf_t::make(1);
+    framebuf.bind(&texture, &texture + 1);
+    gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, framebuf[0]);
+    gl::ctx.ReadBuffer(GL_COLOR_ATTACHMENT0);
+    gl::ctx.BindTexture(GL_TEXTURE_2D, tex[0]);
+    gl::ctx.CopyTexSubImage2D(GL_TEXTURE_2D, 0, copy_x0, copy_y0, copy_x0, copy_y0, copy_x1 - copy_x0, copy_y1 - copy_y0);
+
+    has_cursor_region = true;
+    return true;
+  }
+
+  int sws_t::draw_cursor_region_to_buffers(GLenum attachments[], gl::frame_buf_t &fb, int count, bool is_yuv444) {
+    gl::ctx.BindTexture(GL_TEXTURE_2D, tex[0]);
+    gl::ctx.Enable(GL_SCISSOR_TEST);
+
+    for (int x = 0; x < count; ++x) {
+      gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, fb[x]);
+      gl::ctx.DrawBuffers(1, &attachments[x]);
+
+      const int sizeCoef = is_yuv444 ? 1 : x + 1;
+      const auto &[scissor_x, scissor_y, scissor_w, scissor_h] = cursor_scissor;
+      const int x0 = scissor_x / sizeCoef;
+      const int y0 = scissor_y / sizeCoef;
+      gl::ctx.Scissor(x0, y0, (scissor_x + scissor_w + sizeCoef - 1) / sizeCoef - x0, (scissor_y + scissor_h + sizeCoef - 1) / sizeCoef - y0);
+
+      gl::ctx.UseProgram(program[x].handle());
+      gl::ctx.Viewport(offsetX / sizeCoef, offsetY / sizeCoef, out_width / sizeCoef, out_height / sizeCoef);
+      gl::ctx.DrawArrays(GL_TRIANGLES, 0, 3);
+    }
+
+    gl::ctx.Disable(GL_SCISSOR_TEST);
+    return 0;
   }
 
   int sws_t::draw_programs_to_buffers(GLenum attachments[], gl::frame_buf_t &fb, int count, bool is_yuv444) {
@@ -1498,6 +1558,10 @@ namespace egl {
       return -1;
     }
 
+    if (has_cursor_region && draw_cursor_region_to_buffers(attachments, fb, attachmentsCount, false) < 0) {
+      return -1;
+    }
+
     gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
 
     gl::ctx.Flush();
@@ -1518,6 +1582,10 @@ namespace egl {
 
     int drawBuffers = draw_programs_to_buffers(attachments, fb, attachmentsCount, true);
     if (drawBuffers < 0) {
+      return -1;
+    }
+
+    if (has_cursor_region && draw_cursor_region_to_buffers(attachments, fb, attachmentsCount, true) < 0) {
       return -1;
     }
 
