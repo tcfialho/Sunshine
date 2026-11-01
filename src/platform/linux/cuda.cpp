@@ -27,6 +27,7 @@ extern "C" {
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/nvenc/nvenc_cuda_interface.h"
+#include "src/nvenc/nvenc_gl_interface.h"
 #include "src/utility.h"
 #include "src/video.h"
 #include "wayland.h"
@@ -501,6 +502,7 @@ namespace cuda {
      * @return 0 on success or -1 on failure.
      */
     int init_conversion(AVFrame *target_frame, AVPixelFormat target_format) {
+      packed = false;
       frame = target_frame;
       sw_format = target_format;
       is_yuv444 = (sw_format == AV_PIX_FMT_YUV444P || sw_format == AV_PIX_FMT_YUV444P16LE);
@@ -543,6 +545,41 @@ namespace cuda {
     }
 
     /**
+     * @brief Set up GL color conversion into a packed NV12 texture that NVENC reads directly.
+     * @param out_width Width of the encoded frame.
+     * @param out_height Height of the encoded frame.
+     * @return 0 on success or -1 when packed output isn't possible, such as with letterboxing.
+     */
+    int init_packed_conversion(int out_width, int out_height) {
+      auto sws_opt = egl::sws_t::make(width, height, out_width, out_height, AV_PIX_FMT_NV12, false);
+      if (!sws_opt || sws_opt->enable_packed_nv12()) {
+        return -1;
+      }
+      sws = std::move(*sws_opt);
+
+      packed_tex = gl::tex_t::make(1);
+      gl::ctx.BindTexture(GL_TEXTURE_2D, packed_tex[0]);
+      gl::ctx.TexImage2D(GL_TEXTURE_2D, 0, GL_R8, out_width, out_height * 3 / 2, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+      gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
+
+      packed_fb = gl::frame_buf_t::make(1);
+      packed_fb.bind(&packed_tex[0], &packed_tex[0] + 1);
+
+      sw_format = AV_PIX_FMT_NV12;
+      is_yuv444 = false;
+      packed = true;
+      return 0;
+    }
+
+    /**
+     * @brief Get the packed NV12 texture prepared by `init_packed_conversion()`.
+     * @return OpenGL texture name.
+     */
+    unsigned int packed_texture() const {
+      return packed_tex[0];
+    }
+
+    /**
      * @brief Convert the captured image into the target CUDA frame.
      * @param img Captured screen image.
      * @return 0 on success or -1 on failure.
@@ -567,6 +604,11 @@ namespace cuda {
       auto fmt_desc = av_pix_fmt_desc_get(sw_format);
 
       sws.load_vram(descriptor, offset_x, offset_y, current_texture, is_yuv444);
+
+      if (packed) {
+        // NVENC reads the packed texture itself, so there is nothing to hand over to CUDA
+        return sws.convert_nv12_packed(packed_fb);
+      }
 
       if (is_yuv444) {
         // Perform the color conversion and scaling in GL
@@ -717,17 +759,24 @@ namespace cuda {
     int offset_y;  ///< Vertical offset in physical pixels.
 
     bool is_yuv444;  ///< Whether the CUDA converter outputs YUV 4:4:4.
+
+    bool packed = false;  ///< Whether frames are converted into `packed_tex` for NVENC instead of a CUDA frame.
+    gl::tex_t packed_tex;  ///< NV12 texture with both planes stacked, read by NVENC in OpenGL mode.
+    gl::frame_buf_t packed_fb;  ///< Framebuffer rendering into `packed_tex`.
   };
 
   /**
-   * @brief GL->CUDA conversion writing straight into the input surface of a native NVENC encoder.
+   * @brief GL conversion feeding a native NVENC encoder.
+   *
+   * 8-bit NV12 is converted into a texture that NVENC reads in OpenGL mode. Other formats, or frames
+   * that need letterboxing, are converted into a CUDA surface that NVENC reads in CUDA mode.
    */
   class gl_cuda_nvenc_t: public platf::nvenc_encode_device_t {
   public:
     ~gl_cuda_nvenc_t() override {
-      // The converter's CUDA resources and the encoder must go before the context they live in
-      converter.reset();
+      // The encoder still references the converter's texture or the context's memory, so it goes first
       encoder.reset();
+      converter.reset();
       if (cuda_context) {
         CU_CHECK_IGNORE(cdf->cuDevicePrimaryCtxRelease(cuda_device), "Couldn't release CUDA primary context");
       }
@@ -770,20 +819,78 @@ namespace cuda {
       // The FFmpeg path and the conversion kernels use the primary context as well
       CU_CHECK(cdf->cuDeviceGet(&cuda_device, 0), "Couldn't get CUDA device");
       CU_CHECK(cdf->cuDevicePrimaryCtxRetain(&cuda_context, cuda_device), "Couldn't retain CUDA primary context");
-
-      encoder = nvenc::create_nvenc_cuda(cuda_context);
-      nvenc = encoder.get();
       return 0;
     }
 
     bool init_encoder(const ::video::config_t &client_config, const ::video::sunshine_colorspace_t &colorspace) override {
-      if (!encoder || !encoder->create_encoder(config::video.nv, client_config, colorspace, buffer_format)) {
+      encoder.reset();
+      nvenc = nullptr;
+      reads_texture = false;
+
+      if (buffer_format == platf::pix_fmt_e::nv12 && init_gl_encoder(client_config, colorspace)) {
+        return true;
+      }
+      encoder.reset();
+      return init_cuda_encoder(client_config, colorspace);
+    }
+
+    int convert(platf::img_t &img) override {
+      if (converter->convert(img)) {
+        return -1;
+      }
+      if (reads_texture) {
+        return 0;
+      }
+
+      // NVENC reads the surface outside of the conversion stream, so the copy must be complete first
+      CU_CHECK(cdf->cuStreamSynchronize(converter->stream.get()), "Couldn't synchronize conversion stream");
+      return 0;
+    }
+
+  private:
+    /**
+     * @brief Set up NVENC in OpenGL mode reading the packed NV12 texture the converter renders into.
+     * @param client_config Stream configuration requested by the client.
+     * @param colorspace Colorspace of the stream.
+     * @return Whether the encoder is ready.
+     */
+    bool init_gl_encoder(const ::video::config_t &client_config, const ::video::sunshine_colorspace_t &colorspace) {
+      if (converter->init_packed_conversion(client_config.width, client_config.height)) {
+        return false;
+      }
+
+      auto gl_encoder = nvenc::create_nvenc_gl();
+      gl_encoder->set_input_texture(converter->packed_texture(), GL_TEXTURE_2D);
+      if (!gl_encoder->create_encoder(config::video.nv, client_config, colorspace, buffer_format)) {
+        BOOST_LOG(warning) << "NvEnc: OpenGL input unavailable, using CUDA input"sv;
+        return false;
+      }
+
+      converter->colorspace = colorspace;
+      converter->apply_colorspace();
+
+      encoder = std::move(gl_encoder);
+      nvenc = encoder.get();
+      reads_texture = true;
+      BOOST_LOG(info) << "NvEnc: reading frames straight from the OpenGL texture"sv;
+      return true;
+    }
+
+    /**
+     * @brief Set up NVENC in CUDA mode reading a surface the converter copies each frame into.
+     * @param client_config Stream configuration requested by the client.
+     * @param colorspace Colorspace of the stream.
+     * @return Whether the encoder is ready.
+     */
+    bool init_cuda_encoder(const ::video::config_t &client_config, const ::video::sunshine_colorspace_t &colorspace) {
+      auto cuda_encoder = nvenc::create_nvenc_cuda(cuda_context);
+      if (!cuda_encoder->create_encoder(config::video.nv, client_config, colorspace, buffer_format)) {
         return false;
       }
 
       // Describe the encoder's stacked-plane input surface as a frame for the converter
-      const auto surface = encoder->get_input_surface();
-      const auto pitch = static_cast<int>(encoder->get_input_pitch());
+      const auto surface = cuda_encoder->get_input_surface();
+      const auto pitch = static_cast<int>(cuda_encoder->get_input_pitch());
       const auto plane_size = static_cast<std::uint64_t>(pitch) * client_config.height;
 
       target_frame.reset(av_frame_alloc());
@@ -802,22 +909,15 @@ namespace cuda {
 
       converter->colorspace = colorspace;
       converter->apply_colorspace();
+
+      encoder = std::move(cuda_encoder);
+      nvenc = encoder.get();
       return true;
     }
 
-    int convert(platf::img_t &img) override {
-      if (converter->convert(img)) {
-        return -1;
-      }
-
-      // NVENC reads the surface outside of the conversion stream, so the copy must be complete first
-      CU_CHECK(cdf->cuStreamSynchronize(converter->stream.get()), "Couldn't synchronize conversion stream");
-      return 0;
-    }
-
-  private:
     std::unique_ptr<gl_cuda_vram_t> converter;  ///< Capture import and GL color conversion.
-    std::unique_ptr<nvenc::nvenc_cuda_interface> encoder;  ///< Native NVENC encoder reading the converted frame.
+    std::unique_ptr<nvenc::nvenc_encoder> encoder;  ///< Native NVENC encoder reading the converted frame.
+    bool reads_texture = false;  ///< Whether the encoder reads the converter's texture instead of a CUDA surface.
     frame_t target_frame;  ///< Frame view of the encoder input surface; owns no buffers.
     AVPixelFormat target_format = AV_PIX_FMT_NONE;  ///< Layout of the encoder input surface.
     platf::pix_fmt_e buffer_format = platf::pix_fmt_e::unknown;  ///< Encoder input format.

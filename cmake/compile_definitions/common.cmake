@@ -131,6 +131,7 @@ elseif(CUDA_FOUND)
     set(NVENC_LINUX_SOURCES
             "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_base.cpp"
             "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_cuda.cpp"
+            "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_gl.cpp"
             "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_utils.cpp"
     )
     set_source_files_properties(${NVENC_LINUX_SOURCES} PROPERTIES
@@ -139,6 +140,8 @@ elseif(CUDA_FOUND)
             ${NVENC_LINUX_SOURCES}
             "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_cuda.h"
             "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_cuda_interface.h"
+            "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_gl.h"
+            "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_gl_interface.h"
     )
 endif()
 

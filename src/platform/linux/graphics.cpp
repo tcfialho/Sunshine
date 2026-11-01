@@ -1088,6 +1088,9 @@ namespace egl {
     for (int i = 0; i < planesCount; i++) {
       program[i].bind(color_matrix);
     }
+    if (packed_nv12) {
+      program[3].bind(color_matrix);
+    }
   }
 
   /**
@@ -1563,6 +1566,93 @@ namespace egl {
     }
 
     gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
+
+    gl::ctx.Flush();
+
+    return 0;
+  }
+
+  int sws_t::enable_packed_nv12() {
+    if (offsetX || offsetY || out_width % 2 || out_height % 2) {
+      return -1;
+    }
+
+    auto vertex = gl::shader_t::compile(file_handler::read_file(SUNSHINE_SHADERS_DIR "/ConvertUV.vert"), GL_VERTEX_SHADER);
+    auto fragment = gl::shader_t::compile(file_handler::read_file(SUNSHINE_SHADERS_DIR "/ConvertUVInterleaved.frag"), GL_FRAGMENT_SHADER);
+    gl_drain_errors;
+    if (vertex.has_right() || fragment.has_right()) {
+      BOOST_LOG(error) << "ConvertUVInterleaved: "sv << (vertex.has_right() ? vertex.right() : fragment.right());
+      return -1;
+    }
+
+    auto program_opt = gl::program_t::link(vertex.left(), fragment.left());
+    if (program_opt.has_right()) {
+      BOOST_LOG(error) << "GL linker: "sv << program_opt.right();
+      return -1;
+    }
+
+    // Program slot 3 is free for NV12, which only uses Y, UV and cursor programs
+    program[3] = std::move(program_opt.left());
+    program[3].bind(color_matrix);
+
+    const float width_i = 1.0f / out_width;
+    const float origin_x = 0.0f;
+    gl::ctx.UseProgram(program[3].handle());
+    gl::ctx.Uniform1fv(gl::ctx.GetUniformLocation(program[3].handle(), "width_i"), 1, &width_i);
+    gl::ctx.Uniform1fv(gl::ctx.GetUniformLocation(program[3].handle(), "origin_x"), 1, &origin_x);
+    gl_drain_errors;
+
+    packed_nv12 = true;
+    return 0;
+  }
+
+  void sws_t::draw_nv12_packed(bool cursor_area_only) {
+    GLenum attachment = GL_COLOR_ATTACHMENT0;
+    gl::ctx.DrawBuffers(1, &attachment);
+
+    const auto &[scissor_x, scissor_y, scissor_w, scissor_h] = cursor_scissor;
+    if (cursor_area_only) {
+      gl::ctx.Enable(GL_SCISSOR_TEST);
+      gl::ctx.Scissor(scissor_x, scissor_y, scissor_w, scissor_h);
+    }
+
+    // Luma plane: the first out_height rows
+    gl::ctx.UseProgram(program[0].handle());
+    gl::ctx.Viewport(0, 0, out_width, out_height);
+    gl::ctx.DrawArrays(GL_TRIANGLES, 0, 3);
+
+    if (cursor_area_only) {
+      // Chroma bytes come in U/V pairs, so keep the area on even columns
+      const int x0 = scissor_x & ~1;
+      const int x1 = (scissor_x + scissor_w + 1) & ~1;
+      const int y0 = scissor_y / 2;
+      const int y1 = (scissor_y + scissor_h + 1) / 2;
+      gl::ctx.Scissor(x0, out_height + y0, x1 - x0, y1 - y0);
+    }
+
+    // Chroma plane: interleaved U/V bytes at full width, half as many rows, right below the luma plane
+    gl::ctx.UseProgram(program[3].handle());
+    gl::ctx.Viewport(0, out_height, out_width, out_height / 2);
+    gl::ctx.DrawArrays(GL_TRIANGLES, 0, 3);
+
+    if (cursor_area_only) {
+      gl::ctx.Disable(GL_SCISSOR_TEST);
+    }
+  }
+
+  int sws_t::convert_nv12_packed(gl::frame_buf_t &fb) {
+    gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, fb[0]);
+
+    gl::ctx.BindTexture(GL_TEXTURE_2D, loaded_texture);
+    draw_nv12_packed(false);
+
+    if (has_cursor_region) {
+      gl::ctx.BindTexture(GL_TEXTURE_2D, tex[0]);
+      draw_nv12_packed(true);
+    }
+
+    gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
+    gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, 0);
 
     gl::ctx.Flush();
 

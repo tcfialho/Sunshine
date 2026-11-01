@@ -698,6 +698,24 @@ namespace egl {
      */
     int convert_yuv444(gl::frame_buf_t &fb);
 
+    /**
+     * @brief Prepare NV12 output into one single-channel texture holding both planes, as NVENC reads it.
+     *
+     * Luma fills the first `out_height` rows; chroma follows as half as many rows of interleaved U/V bytes.
+     * Only available without letterboxing, so every output byte is written on each frame.
+     *
+     * @return 0 on success; nonzero when the scaled image doesn't cover the whole frame or shaders fail.
+     */
+    int enable_packed_nv12();
+
+    /**
+     * @brief Convert the loaded image into a packed NV12 texture prepared by `enable_packed_nv12()`.
+     *
+     * @param fb Framebuffer whose only attachment is the packed texture.
+     * @return 0 on success; nonzero on OpenGL failure.
+     */
+    int convert_nv12_packed(gl::frame_buf_t &fb);
+
     // Draw loaded image by programs to frame buffers
     /**
      * @brief Render the loaded source texture into output framebuffers.
@@ -731,6 +749,13 @@ namespace egl {
      * @return False when the cursor is entirely outside the frame.
      */
     bool prepare_cursor_region(const img_descriptor_t &img, int texture);
+
+    /**
+     * @brief Draw both planes of packed NV12 output into the bound framebuffer.
+     *
+     * @param cursor_area_only Whether to limit drawing to the cursor area of the frame.
+     */
+    void draw_nv12_packed(bool cursor_area_only);
 
     // Make an area of the image black
     /**
@@ -798,6 +823,7 @@ namespace egl {
     std::uint64_t serial;  ///< Serial.
 
     bool has_cursor_region = false;  ///< Whether the current frame needs the cursor area re-rendered after conversion.
+    bool packed_nv12 = false;  ///< Whether chroma is written interleaved by `program[3]` into the packed NV12 texture.
     std::array<int, 4> cursor_scissor {};  ///< Cursor area in full-resolution output pixels: x, y, width, height.
   };
 

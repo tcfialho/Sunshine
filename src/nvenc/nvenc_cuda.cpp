@@ -45,6 +45,43 @@ namespace NVENC_NAMESPACE {
     }
   }  // namespace
 
+  std::unique_ptr<NV_ENCODE_API_FUNCTION_LIST> load_nvenc_library(void *&library) {
+    if (!library) {
+      library = dlopen("libnvidia-encode.so.1", RTLD_LAZY | RTLD_LOCAL);
+      if (!library) {
+        BOOST_LOG(error) << "NvEnc: couldn't load libnvidia-encode.so.1: " << dlerror();
+        return nullptr;
+      }
+    }
+
+    auto get_max_version = reinterpret_cast<decltype(NvEncodeAPIGetMaxSupportedVersion) *>(dlsym(library, "NvEncodeAPIGetMaxSupportedVersion"));
+    auto create_instance = reinterpret_cast<decltype(NvEncodeAPICreateInstance) *>(dlsym(library, "NvEncodeAPICreateInstance"));
+    if (!get_max_version || !create_instance) {
+      BOOST_LOG(error) << "NvEnc: missing entry points in NVENC driver library";
+      return nullptr;
+    }
+
+    uint32_t max_version = 0;
+    if (const auto status = get_max_version(&max_version); status != NV_ENC_SUCCESS) {
+      BOOST_LOG(error) << "NvEnc: NvEncodeAPIGetMaxSupportedVersion() failed: error " << status;
+      return nullptr;
+    }
+    if (max_version < ((NVENCAPI_MAJOR_VERSION << 4) | NVENCAPI_MINOR_VERSION)) {
+      BOOST_LOG(warning) << "NvEnc: driver supports NVENC API " << (max_version >> 4) << "." << (max_version & 0xf)
+                         << ", " << NVENCAPI_MAJOR_VERSION << "." << NVENCAPI_MINOR_VERSION << " is required";
+      return nullptr;
+    }
+
+    auto functions = std::make_unique<NV_ENCODE_API_FUNCTION_LIST>();
+    functions->version = NV_ENCODE_API_FUNCTION_LIST_VER;
+    if (const auto status = create_instance(functions.get()); status != NV_ENC_SUCCESS) {
+      BOOST_LOG(error) << "NvEnc: NvEncodeAPICreateInstance() failed: error " << status;
+      return nullptr;
+    }
+
+    return functions;
+  }
+
   nvenc_cuda::nvenc_cuda(CUcontext cuda_context):
       nvenc_base(NV_ENC_DEVICE_TYPE_CUDA),
       cuda_context(cuda_context) {
@@ -103,41 +140,8 @@ namespace NVENC_NAMESPACE {
       }
     }
 
-    if (!nvenc_library) {
-      nvenc_library = dlopen("libnvidia-encode.so.1", RTLD_LAZY | RTLD_LOCAL);
-      if (!nvenc_library) {
-        BOOST_LOG(error) << "NvEnc: couldn't load libnvidia-encode.so.1: " << dlerror();
-        return false;
-      }
-    }
-
-    auto get_max_version = reinterpret_cast<decltype(NvEncodeAPIGetMaxSupportedVersion) *>(dlsym(nvenc_library, "NvEncodeAPIGetMaxSupportedVersion"));
-    auto create_instance = reinterpret_cast<decltype(NvEncodeAPICreateInstance) *>(dlsym(nvenc_library, "NvEncodeAPICreateInstance"));
-    if (!get_max_version || !create_instance) {
-      BOOST_LOG(error) << "NvEnc: missing entry points in NVENC driver library";
-      return false;
-    }
-
-    uint32_t max_version = 0;
-    if (nvenc_failed(get_max_version(&max_version))) {
-      BOOST_LOG(error) << "NvEnc: NvEncodeAPIGetMaxSupportedVersion() failed: " << last_nvenc_error_string;
-      return false;
-    }
-    if (max_version < ((NVENCAPI_MAJOR_VERSION << 4) | NVENCAPI_MINOR_VERSION)) {
-      BOOST_LOG(warning) << "NvEnc: driver supports NVENC API " << (max_version >> 4) << "." << (max_version & 0xf)
-                         << ", " << NVENCAPI_MAJOR_VERSION << "." << NVENCAPI_MINOR_VERSION << " is required";
-      return false;
-    }
-
-    auto new_nvenc = std::make_unique<NV_ENCODE_API_FUNCTION_LIST>();
-    new_nvenc->version = NV_ENCODE_API_FUNCTION_LIST_VER;
-    if (nvenc_failed(create_instance(new_nvenc.get()))) {
-      BOOST_LOG(error) << "NvEnc: NvEncodeAPICreateInstance() failed: " << last_nvenc_error_string;
-      return false;
-    }
-
-    nvenc = std::move(new_nvenc);
-    return true;
+    nvenc = load_nvenc_library(nvenc_library);
+    return nvenc != nullptr;
   }
 
   bool nvenc_cuda::create_and_register_input_buffer() {

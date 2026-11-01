@@ -12,6 +12,14 @@
 namespace NVENC_NAMESPACE {
 
   /**
+   * @brief Load the NVENC driver library and its function table, checking the driver supports this SDK.
+   *
+   * @param library `libnvidia-encode.so.1` handle, opened on first use and kept by the caller.
+   * @return Function table, or `nullptr` on failure.
+   */
+  std::unique_ptr<NV_ENCODE_API_FUNCTION_LIST> load_nvenc_library(void *&library);
+
+  /**
    * @brief NVENC encoder that reads frames from a pitched CUDA device buffer.
    *
    * The capture pipeline converts each frame straight into the input surface, so no FFmpeg frame
