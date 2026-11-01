@@ -17,7 +17,9 @@
 
 namespace platf {
   struct avcodec_encode_device_t;
+  struct nvenc_encode_device_t;
   struct img_t;
+  enum class pix_fmt_e;
 }  // namespace platf
 
 namespace cuda {
@@ -37,6 +39,17 @@ namespace cuda {
    * @return FFmpeg encoding device context.
    */
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y);
+
+  /**
+   * @brief Create a GL->CUDA device feeding a native NVENC encoder from captured dmabufs.
+   * @param in_width Width of captured frames.
+   * @param in_height Height of captured frames.
+   * @param offset_x Offset of content in captured frame.
+   * @param offset_y Offset of content in captured frame.
+   * @param pix_fmt Input surface format of the encoder.
+   * @return NVENC encoding device, or `nullptr` on failure.
+   */
+  std::unique_ptr<platf::nvenc_encode_device_t> make_nvenc_gl_encode_device(int width, int height, int offset_x, int offset_y, platf::pix_fmt_e pix_fmt);
 
   int init();
 }  // namespace cuda

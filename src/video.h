@@ -531,6 +531,8 @@ namespace video {
     void *channel_data = nullptr;  ///< Platform or protocol state carried with this packet.
     bool after_ref_frame_invalidation = false;  ///< Whether the frame follows reference-frame invalidation.
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;  ///< Capture timestamp associated with the frame.
+    std::uint8_t fec_block_index = 0;  ///< Index of this part when the encoder hands out a frame in parts.
+    std::uint8_t fec_block_count = 0;  ///< Number of parts of the frame, or 0 when the packet carries the whole frame.
   };
 
   /**

@@ -30,6 +30,9 @@
 // Include common platform and integer declarations outside the SDK namespace.
 #include <cstddef>
 #include <cstdint>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
 
 #ifdef _WIN32
   #include <Windows.h>

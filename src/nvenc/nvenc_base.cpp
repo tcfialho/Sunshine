@@ -8,10 +8,12 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <format>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -363,7 +365,7 @@ namespace NVENC_NAMESPACE {
     format_config.repeatSPSPPS = 1;
     format_config.idrPeriod = NVENC_INFINITE_GOPLENGTH;
     format_config.sliceMode = 3;
-    format_config.sliceModeData = client_config.slicesPerFrame;
+    format_config.sliceModeData = encoder_params.slices;
     if (buffer_is_yuv444(buffer_format)) {
       format_config.chromaFormatIDC = 3;
     }
@@ -394,7 +396,7 @@ namespace NVENC_NAMESPACE {
     format_config.repeatSPSPPS = 1;
     format_config.idrPeriod = NVENC_INFINITE_GOPLENGTH;
     format_config.sliceMode = 3;
-    format_config.sliceModeData = client_config.slicesPerFrame;
+    format_config.sliceModeData = encoder_params.slices;
     if (buffer_is_yuv444(buffer_format)) {
       format_config.chromaFormatIDC = 3;
     }
@@ -547,6 +549,9 @@ namespace NVENC_NAMESPACE {
     if (config.insert_filler_data) {
       extra += " filler-data";
     }
+    if (init_params.enableSubFrameWrite) {
+      extra += std::format(" subframe-output slices={}", encoder_params.slices);
+    }
 #if NVENC_SDK_VERSION >= 1300
     if (client_config.videoFormat > 0 && get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_NUM_ENCODER_ENGINES) > 1) {
       if (init_params.splitEncodeMode == NV_ENC_SPLIT_AUTO_MODE) {
@@ -634,6 +639,15 @@ namespace NVENC_NAMESPACE {
       return false;
     }
 
+    // Sub-frame output relies on Annex B tolerating zero padding between parts, which AV1 does not
+    encoder_params.subframe_output = wants_subframe_output() && client_config.videoFormat <= 1 && !async_event_handle &&
+                                     get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK);
+    encoder_params.slices = std::max<uint32_t>(client_config.slicesPerFrame, 1);
+    if (encoder_params.subframe_output) {
+      encoder_params.slices = std::max(encoder_params.slices, MIN_SUBFRAME_SLICES);
+      slice_offsets.assign((encoder_params.width / 16 + 1) * (encoder_params.height / 16 + 1), 0);
+    }
+
     init_params.presetGUID = quality_preset_guid_from_number(config.quality_preset);
     init_params.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     init_params.enablePTD = 1;
@@ -648,6 +662,14 @@ namespace NVENC_NAMESPACE {
     init_params.frameRateNum = fps.num;
     init_params.frameRateDen = fps.den;
     configure_split_frame(init_params, config, client_config);
+    if (encoder_params.subframe_output) {
+      init_params.reportSliceOffsets = 1;
+      init_params.enableSubFrameWrite = 1;
+#if NVENC_SDK_VERSION >= 1300
+      // Each engine would finish its own half of the frame, breaking the in-order slice readback
+      init_params.splitEncodeMode = NV_ENC_SPLIT_DISABLE_MODE;
+#endif
+    }
 
     NV_ENC_PRESET_CONFIG preset_config = {
       .version = NV_ENC_PRESET_CONFIG_VER,
@@ -708,17 +730,13 @@ namespace NVENC_NAMESPACE {
     encoder_params = {};
   }
 
-  ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr) {
-    if (!encoder) {
-      return {};
-    }
-
+  bool nvenc_base::submit_frame(uint64_t frame_index, bool force_idr, NV_ENC_INPUT_PTR &mapped_resource) {
     assert(registered_input_buffer);
     assert(output_bitstream);
 
     if (!synchronize_input_buffer()) {
       BOOST_LOG(error) << "NvEnc: failed to synchronize input buffer";
-      return {};
+      return false;
     }
 
     NV_ENC_MAP_INPUT_RESOURCE mapped_input_buffer = {.version = NV_ENC_MAP_INPUT_RESOURCE_VER};
@@ -726,13 +744,8 @@ namespace NVENC_NAMESPACE {
 
     if (nvenc_failed(nvenc->nvEncMapInputResource(encoder, &mapped_input_buffer))) {
       BOOST_LOG(error) << "NvEnc: NvEncMapInputResource() failed: " << last_nvenc_error_string;
-      return {};
+      return false;
     }
-    auto unmap_guard = util::fail_guard([&] {
-      if (nvenc_failed(nvenc->nvEncUnmapInputResource(encoder, mapped_input_buffer.mappedResource))) {
-        BOOST_LOG(error) << "NvEnc: NvEncUnmapInputResource() failed: " << last_nvenc_error_string;
-      }
-    });
 
     NV_ENC_PIC_PARAMS pic_params = {.version = NV_ENC_PIC_PARAMS_VER};
     pic_params.inputWidth = encoder_params.width;
@@ -747,8 +760,42 @@ namespace NVENC_NAMESPACE {
 
     if (nvenc_failed(nvenc->nvEncEncodePicture(encoder, &pic_params))) {
       BOOST_LOG(error) << "NvEnc: NvEncEncodePicture() failed: " << last_nvenc_error_string;
+      unmap_input(mapped_input_buffer.mappedResource);
+      return false;
+    }
+
+    mapped_resource = mapped_input_buffer.mappedResource;
+    return true;
+  }
+
+  void nvenc_base::unmap_input(NV_ENC_INPUT_PTR mapped_resource) {
+    if (nvenc_failed(nvenc->nvEncUnmapInputResource(encoder, mapped_resource))) {
+      BOOST_LOG(error) << "NvEnc: NvEncUnmapInputResource() failed: " << last_nvenc_error_string;
+    }
+  }
+
+  void nvenc_base::finish_frame(uint64_t frame_index, std::size_t frame_size) {
+    if (encoder_state.rfi_needs_confirmation) {
+      // Invalidation request has been fulfilled, and video network packet will be marked as such
+      encoder_state.rfi_needs_confirmation = false;
+    }
+
+    encoder_state.last_encoded_frame_index = frame_index;
+    encoder_state.frame_size_logger.collect_and_log(frame_size / 1000.);
+  }
+
+  ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr) {
+    if (!encoder) {
       return {};
     }
+
+    NV_ENC_INPUT_PTR mapped_resource = nullptr;
+    if (!submit_frame(frame_index, force_idr, mapped_resource)) {
+      return {};
+    }
+    auto unmap_guard = util::fail_guard([&] {
+      unmap_input(mapped_resource);
+    });
 
     NV_ENC_LOCK_BITSTREAM lock_bitstream = {.version = NV_ENC_LOCK_BITSTREAM_VER};
     lock_bitstream.outputBitstream = output_bitstream;
@@ -772,13 +819,6 @@ namespace NVENC_NAMESPACE {
       encoder_state.rfi_needs_confirmation,
     };
 
-    if (encoder_state.rfi_needs_confirmation) {
-      // Invalidation request has been fulfilled, and video network packet will be marked as such
-      encoder_state.rfi_needs_confirmation = false;
-    }
-
-    encoder_state.last_encoded_frame_index = frame_index;
-
     if (encoded_frame.idr) {
       BOOST_LOG(debug) << "NvEnc: idr frame " << encoded_frame.frame_index;
     }
@@ -787,9 +827,93 @@ namespace NVENC_NAMESPACE {
       BOOST_LOG(error) << "NvEnc: NvEncUnlockBitstream() failed: " << last_nvenc_error_string;
     }
 
-    encoder_state.frame_size_logger.collect_and_log(encoded_frame.data.size() / 1000.);
+    finish_frame(frame_index, encoded_frame.data.size());
 
     return encoded_frame;
+  }
+
+  ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame_in_blocks(uint64_t frame_index, bool force_idr, const ::nvenc::encoded_block_callback_t &on_block) {
+    // IDR frames go out whole: they may need parameter set rewriting and are too large to split predictably
+    if (!encoder || !encoder_params.subframe_output || force_idr) {
+      return encode_frame(frame_index, force_idr);
+    }
+
+    NV_ENC_INPUT_PTR mapped_resource = nullptr;
+    if (!submit_frame(frame_index, force_idr, mapped_resource)) {
+      return {};
+    }
+    auto unmap_guard = util::fail_guard([&] {
+      unmap_input(mapped_resource);
+    });
+
+    const bool after_rfi = encoder_state.rfi_needs_confirmation;
+    const uint32_t slices = encoder_params.slices;
+    const uint32_t block_count = std::min(slices, MAX_OUTPUT_BLOCKS);
+    uint32_t blocks_sent = 0;
+    uint32_t bytes_sent = 0;
+
+    for (;;) {
+      NV_ENC_LOCK_BITSTREAM lock_bitstream = {.version = NV_ENC_LOCK_BITSTREAM_VER};
+      lock_bitstream.outputBitstream = output_bitstream;
+      lock_bitstream.doNotWait = 1;
+      lock_bitstream.sliceOffsets = slice_offsets.data();
+
+      const auto status = nvenc->nvEncLockBitstream(encoder, &lock_bitstream);
+      if (status == NV_ENC_ERR_LOCK_BUSY || status == NV_ENC_ERR_ENCODER_BUSY) {
+        std::this_thread::yield();
+        continue;
+      }
+      if (nvenc_failed(status)) {
+        BOOST_LOG(error) << "NvEnc: NvEncLockBitstream() failed: " << last_nvenc_error_string;
+        return {};
+      }
+
+      // hwEncodeStatus: 1 while slices are still being encoded, 2 once the whole frame is done
+      const bool complete = lock_bitstream.hwEncodeStatus == 2;
+      const auto *data_pointer = (const uint8_t *) lock_bitstream.bitstreamBufferPtr;
+
+      // Hand out every block whose slices are all finished
+      while (blocks_sent < block_count) {
+        const uint32_t block_end_slice = (blocks_sent + 1) * slices / block_count;
+        if (!complete && lock_bitstream.numSlices < block_end_slice) {
+          break;
+        }
+
+        const bool last_block = blocks_sent + 1 == block_count;
+        uint32_t block_end = (last_block || block_end_slice >= lock_bitstream.numSlices) ?
+                               lock_bitstream.bitstreamSizeInBytes :
+                               slice_offsets[block_end_slice];
+        block_end = std::max(block_end, bytes_sent);
+
+        std::vector<uint8_t> block {data_pointer + bytes_sent, data_pointer + block_end};
+        if (block.empty()) {
+          // The block count is already announced to the client, so an empty part must still carry a byte;
+          // a zero byte is valid padding between Annex B NAL units
+          block.push_back(0);
+        }
+        on_block(std::move(block), blocks_sent, block_count, after_rfi);
+
+        bytes_sent = block_end;
+        ++blocks_sent;
+      }
+
+      const bool idr = lock_bitstream.pictureType == NV_ENC_PIC_TYPE_IDR;
+      const auto output_timestamp = lock_bitstream.outputTimeStamp;
+
+      if (nvenc_failed(nvenc->nvEncUnlockBitstream(encoder, lock_bitstream.outputBitstream))) {
+        BOOST_LOG(error) << "NvEnc: NvEncUnlockBitstream() failed: " << last_nvenc_error_string;
+      }
+
+      if (complete) {
+        if (idr) {
+          BOOST_LOG(warning) << "NvEnc: unrequested idr frame " << output_timestamp << " was sent in parts";
+        }
+        finish_frame(frame_index, bytes_sent);
+        return {{}, output_timestamp, idr, after_rfi};
+      }
+
+      std::this_thread::yield();
+    }
   }
 
   bool nvenc_base::invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) {

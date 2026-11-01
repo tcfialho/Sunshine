@@ -613,6 +613,23 @@ namespace video {
       return result;
     }
 
+    /**
+     * @brief Submit the next frame to NVENC, handing out its parts as soon as each one is encoded.
+     *
+     * @param frame_index Monotonic frame index assigned by the video pipeline.
+     * @param on_block Called for every finished part of the frame, in order.
+     * @return Frame metadata; `data` is empty when the frame was delivered through `on_block`.
+     */
+    nvenc::nvenc_encoded_frame encode_frame_in_blocks(uint64_t frame_index, const nvenc::encoded_block_callback_t &on_block) {
+      if (!device || !device->nvenc) {
+        return {};
+      }
+
+      auto result = device->nvenc->encode_frame_in_blocks(frame_index, force_idr, on_block);
+      force_idr = false;
+      return result;
+    }
+
   private:
     std::unique_ptr<platf::nvenc_encode_device_t> device;
     bool force_idr = false;
@@ -755,6 +772,55 @@ namespace video {
     PARALLEL_ENCODING | REF_FRAMES_INVALIDATION | YUV444_SUPPORT | ASYNC_TEARDOWN  // flags
   };
 #elif !defined(__APPLE__)
+  #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+  /**
+   * @brief Native NVENC fed from KMS capture through CUDA, bypassing FFmpeg.
+   *
+   * Tried before the FFmpeg-based NVENC; displays that cannot feed it make the probe fall through.
+   */
+  encoder_t nvenc_native {
+    "nvenc"sv,
+    std::make_unique<encoder_platform_formats_nvenc>(
+      platf::mem_type_e::cuda,
+      platf::pix_fmt_e::nv12,
+      platf::pix_fmt_e::p010,
+      platf::pix_fmt_e::yuv444p,
+      platf::pix_fmt_e::yuv444p16
+    ),
+    {
+      {},  // Common options
+      {},  // SDR-specific options
+      {},  // HDR-specific options
+      {},  // YUV444 SDR-specific options
+      {},  // YUV444 HDR-specific options
+      {},  // Fallback options
+      "av1_nvenc"s,
+      {},  // capabilities
+    },
+    {
+      {},  // Common options
+      {},  // SDR-specific options
+      {},  // HDR-specific options
+      {},  // YUV444 SDR-specific options
+      {},  // YUV444 HDR-specific options
+      {},  // Fallback options
+      "hevc_nvenc"s,
+      {},  // capabilities
+    },
+    {
+      {},  // Common options
+      {},  // SDR-specific options
+      {},  // HDR-specific options
+      {},  // YUV444 SDR-specific options
+      {},  // YUV444 HDR-specific options
+      {},  // Fallback options
+      "h264_nvenc"s,
+      {},  // capabilities
+    },
+    PARALLEL_ENCODING | REF_FRAMES_INVALIDATION | YUV444_SUPPORT  // flags
+  };
+  #endif
+
   encoder_t nvenc {
     "nvenc"sv,
     std::make_unique<encoder_platform_formats_avcodec>(
@@ -1447,6 +1513,9 @@ namespace video {
 #endif
 
   static const std::vector encoders {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+    &nvenc_native,
+#endif
 #ifndef __APPLE__
     &nvenc,
 #endif
@@ -1915,7 +1984,26 @@ namespace video {
    * @return 0 when packets are queued; nonzero when NVENC encoding fails.
    */
   int encode_nvenc(int64_t frame_nr, nvenc_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
-    auto encoded_frame = session.encode_frame(frame_nr);
+    // Each finished part goes to the network thread right away, overlapping transmission with the rest of the encode
+    bool sent_in_blocks = false;
+    auto encoded_frame = session.encode_frame_in_blocks(frame_nr, [&](std::vector<uint8_t> &&data, uint32_t block_index, uint32_t block_count, bool after_rfi) {
+      auto packet = std::make_unique<packet_raw_generic>(std::move(data), frame_nr, false);
+      packet->channel_data = channel_data;
+      packet->after_ref_frame_invalidation = after_rfi;
+      packet->frame_timestamp = frame_timestamp;
+      packet->fec_block_index = static_cast<std::uint8_t>(block_index);
+      packet->fec_block_count = static_cast<std::uint8_t>(block_count);
+      packets->raise(std::move(packet));
+      sent_in_blocks = true;
+    });
+    if (sent_in_blocks) {
+      if (encoded_frame.frame_index != static_cast<uint64_t>(frame_nr)) {
+        BOOST_LOG(error) << "NvENC failed while sending frame "sv << frame_nr << " in parts"sv;
+        return -1;
+      }
+      return 0;
+    }
+
     if (encoded_frame.data.empty()) {
       BOOST_LOG(error) << "NvENC returned empty packet";
       return -1;

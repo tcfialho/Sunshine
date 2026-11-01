@@ -1965,6 +1965,21 @@ namespace platf {
       }
 
       /**
+       * @brief Create a native NVENC encode device fed straight from the captured framebuffers.
+       *
+       * @param pix_fmt Input surface format of the encoder.
+       * @return Constructed NVENC encode device, or null when CUDA capture is not in use.
+       */
+      std::unique_ptr<nvenc_encode_device_t> make_nvenc_encode_device(pix_fmt_e pix_fmt) override {
+#ifdef SUNSHINE_BUILD_CUDA
+        if (mem_type == mem_type_e::cuda) {
+          return cuda::make_nvenc_gl_encode_device(width, height, img_offset_x, img_offset_y, pix_fmt);
+        }
+#endif
+        return nullptr;
+      }
+
+      /**
        * @brief Allocate an image buffer compatible with this display backend.
        *
        * @return Allocated img object, or null when unavailable.

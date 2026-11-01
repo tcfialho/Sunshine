@@ -24,7 +24,9 @@ extern "C" {
 // local includes
 #include "cuda.h"
 #include "graphics.h"
+#include "src/config.h"
 #include "src/logging.h"
+#include "src/nvenc/nvenc_cuda_interface.h"
 #include "src/utility.h"
 #include "src/video.h"
 #include "wayland.h"
@@ -483,7 +485,24 @@ namespace cuda {
         }
       }
 
-      sw_format = hw_frames_ctx->sw_format;
+      if (init_conversion(frame, hw_frames_ctx->sw_format)) {
+        return -1;
+      }
+
+      auto cuda_ctx = (AVCUDADeviceContext *) hw_frames_ctx->device_ctx->hwctx;
+      cuda_ctx->stream = stream.get();
+      return 0;
+    }
+
+    /**
+     * @brief Set up GL color conversion and CUDA interop writing into a CUDA frame.
+     * @param target_frame Frame whose `data` and `linesize` point at CUDA device memory.
+     * @param target_format Pixel layout of the target frame.
+     * @return 0 on success or -1 on failure.
+     */
+    int init_conversion(AVFrame *target_frame, AVPixelFormat target_format) {
+      frame = target_frame;
+      sw_format = target_format;
       is_yuv444 = (sw_format == AV_PIX_FMT_YUV444P || sw_format == AV_PIX_FMT_YUV444P16LE);
 
       auto sws_opt = egl::sws_t::make(width, height, frame->width, frame->height, sw_format, is_yuv444);
@@ -507,14 +526,10 @@ namespace cuda {
         this->nv12 = std::move(*nv12_opt);
       }
 
-      auto cuda_ctx = (AVCUDADeviceContext *) hw_frames_ctx->device_ctx->hwctx;
-
       stream = make_stream();
       if (!stream) {
         return -1;
       }
-
-      cuda_ctx->stream = stream.get();
 
       if (is_yuv444) {
         CU_CHECK(cdf->cuGraphicsGLRegisterImage(&cu_res.y_res, yuv444->tex[0], GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY), "Couldn't register Y texture");
@@ -703,6 +718,125 @@ namespace cuda {
 
     bool is_yuv444;  ///< Whether the CUDA converter outputs YUV 4:4:4.
   };
+
+  /**
+   * @brief GL->CUDA conversion writing straight into the input surface of a native NVENC encoder.
+   */
+  class gl_cuda_nvenc_t: public platf::nvenc_encode_device_t {
+  public:
+    ~gl_cuda_nvenc_t() override {
+      // The converter's CUDA resources and the encoder must go before the context they live in
+      converter.reset();
+      encoder.reset();
+      if (cuda_context) {
+        CU_CHECK_IGNORE(cdf->cuDevicePrimaryCtxRelease(cuda_device), "Couldn't release CUDA primary context");
+      }
+    }
+
+    /**
+     * @brief Initialize the capture-side conversion and the encoder.
+     * @param in_width Width of captured frames.
+     * @param in_height Height of captured frames.
+     * @param offset_x Offset of content in captured frame.
+     * @param offset_y Offset of content in captured frame.
+     * @param pix_fmt Input surface format of the encoder.
+     * @return 0 on success or -1 on failure.
+     */
+    int init(int in_width, int in_height, int offset_x, int offset_y, platf::pix_fmt_e pix_fmt) {
+      switch (pix_fmt) {
+        case platf::pix_fmt_e::nv12:
+          target_format = AV_PIX_FMT_NV12;
+          break;
+        case platf::pix_fmt_e::p010:
+          target_format = AV_PIX_FMT_P010LE;
+          break;
+        case platf::pix_fmt_e::yuv444p:
+          target_format = AV_PIX_FMT_YUV444P;
+          break;
+        case platf::pix_fmt_e::yuv444p16:
+          target_format = AV_PIX_FMT_YUV444P16LE;
+          break;
+        default:
+          BOOST_LOG(error) << "cuda::gl_cuda_nvenc_t doesn't support pixel format "sv << platf::from_pix_fmt(pix_fmt);
+          return -1;
+      }
+      buffer_format = pix_fmt;
+
+      converter = std::make_unique<gl_cuda_vram_t>();
+      if (converter->init(in_width, in_height, offset_x, offset_y)) {
+        return -1;
+      }
+
+      // The FFmpeg path and the conversion kernels use the primary context as well
+      CU_CHECK(cdf->cuDeviceGet(&cuda_device, 0), "Couldn't get CUDA device");
+      CU_CHECK(cdf->cuDevicePrimaryCtxRetain(&cuda_context, cuda_device), "Couldn't retain CUDA primary context");
+
+      encoder = nvenc::create_nvenc_cuda(cuda_context);
+      nvenc = encoder.get();
+      return 0;
+    }
+
+    bool init_encoder(const ::video::config_t &client_config, const ::video::sunshine_colorspace_t &colorspace) override {
+      if (!encoder || !encoder->create_encoder(config::video.nv, client_config, colorspace, buffer_format)) {
+        return false;
+      }
+
+      // Describe the encoder's stacked-plane input surface as a frame for the converter
+      const auto surface = encoder->get_input_surface();
+      const auto pitch = static_cast<int>(encoder->get_input_pitch());
+      const auto plane_size = static_cast<std::uint64_t>(pitch) * client_config.height;
+
+      target_frame.reset(av_frame_alloc());
+      target_frame->width = client_config.width;
+      target_frame->height = client_config.height;
+      target_frame->format = target_format;
+      const int planes = (target_format == AV_PIX_FMT_YUV444P || target_format == AV_PIX_FMT_YUV444P16LE) ? 3 : 2;
+      for (int plane = 0; plane < planes; ++plane) {
+        target_frame->data[plane] = reinterpret_cast<std::uint8_t *>(surface + plane * plane_size);
+        target_frame->linesize[plane] = pitch;
+      }
+
+      if (converter->init_conversion(target_frame.get(), target_format)) {
+        return false;
+      }
+
+      converter->colorspace = colorspace;
+      converter->apply_colorspace();
+      return true;
+    }
+
+    int convert(platf::img_t &img) override {
+      if (converter->convert(img)) {
+        return -1;
+      }
+
+      // NVENC reads the surface outside of the conversion stream, so the copy must be complete first
+      CU_CHECK(cdf->cuStreamSynchronize(converter->stream.get()), "Couldn't synchronize conversion stream");
+      return 0;
+    }
+
+  private:
+    std::unique_ptr<gl_cuda_vram_t> converter;  ///< Capture import and GL color conversion.
+    std::unique_ptr<nvenc::nvenc_cuda_interface> encoder;  ///< Native NVENC encoder reading the converted frame.
+    frame_t target_frame;  ///< Frame view of the encoder input surface; owns no buffers.
+    AVPixelFormat target_format = AV_PIX_FMT_NONE;  ///< Layout of the encoder input surface.
+    platf::pix_fmt_e buffer_format = platf::pix_fmt_e::unknown;  ///< Encoder input format.
+    CUdevice cuda_device = 0;  ///< CUDA device of the primary context.
+    CUcontext cuda_context = nullptr;  ///< Retained primary context.
+  };
+
+  std::unique_ptr<platf::nvenc_encode_device_t> make_nvenc_gl_encode_device(int width, int height, int offset_x, int offset_y, platf::pix_fmt_e pix_fmt) {
+    if (init()) {
+      return nullptr;
+    }
+
+    auto device = std::make_unique<gl_cuda_nvenc_t>();
+    if (device->init(width, height, offset_x, offset_y, pix_fmt)) {
+      return nullptr;
+    }
+
+    return device;
+  }
 
   /**
    * @brief Create AVCodec encode device.

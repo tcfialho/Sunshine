@@ -67,6 +67,16 @@ namespace NVENC_NAMESPACE {
     ::nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) override;
 
     /**
+     * @brief Encode the next frame, handing out each group of slices as soon as NVENC finishes it.
+     *
+     * @param frame_index Unique frame identifier.
+     * @param force_idr Whether to encode the frame as forced IDR.
+     * @param on_block Called for every finished part of the frame, in order.
+     * @return Frame metadata; `data` is empty when the frame was delivered through `on_block`.
+     */
+    ::nvenc::nvenc_encoded_frame encode_frame_in_blocks(uint64_t frame_index, bool force_idr, const ::nvenc::encoded_block_callback_t &on_block) override;
+
+    /**
      * @brief Perform reference frame invalidation (RFI) procedure.
      * @param first_frame First frame index of the invalidation range.
      * @param last_frame Last frame index of the invalidation range.
@@ -111,6 +121,15 @@ namespace NVENC_NAMESPACE {
     }
 
     /**
+     * @brief Optional. Override to let `encode_frame_in_blocks()` hand out slices before the frame is finished.
+     *        Only honored for H.264/HEVC in synchronous mode on GPUs with sub-frame readback.
+     * @return `true` when sub-frame output should be enabled.
+     */
+    virtual bool wants_subframe_output() const {
+      return false;
+    }
+
+    /**
      * @brief Check whether an NVENC API status represents failure.
      *
      * @param status Native status code returned by the platform API.
@@ -128,7 +147,9 @@ namespace NVENC_NAMESPACE {
       NV_ENC_BUFFER_FORMAT buffer_format = NV_ENC_BUFFER_FORMAT_UNDEFINED;
       uint32_t ref_frames_in_dpb = 0;
       bool rfi = false;
-    } encoder_params;  ///< Current encoder dimensions, pixel format, and reference-frame settings.
+      uint32_t slices = 1;
+      bool subframe_output = false;
+    } encoder_params;  ///< Current encoder dimensions, pixel format, slicing, and reference-frame settings.
 
     std::string last_nvenc_error_string;  ///< Last NVENC error string.
 
@@ -328,7 +349,36 @@ namespace NVENC_NAMESPACE {
       NV_ENC_BUFFER_FORMAT buffer_format
     ) const;
 
+    /**
+     * @brief Map the input surface and submit it for encoding.
+     *
+     * @param frame_index Unique frame identifier.
+     * @param force_idr Whether to encode the frame as forced IDR.
+     * @param mapped_resource Receives the mapped input, which the caller unmaps after reading the output.
+     * @return `true` on success, `false` on error.
+     */
+    bool submit_frame(uint64_t frame_index, bool force_idr, NV_ENC_INPUT_PTR &mapped_resource);
+
+    /**
+     * @brief Unmap an input surface mapped by `submit_frame()`.
+     *
+     * @param mapped_resource Mapped input surface.
+     */
+    void unmap_input(NV_ENC_INPUT_PTR mapped_resource);
+
+    /**
+     * @brief Update reference-frame invalidation state and statistics after a frame is fully read.
+     *
+     * @param frame_index Unique frame identifier.
+     * @param frame_size Encoded frame size in bytes.
+     */
+    void finish_frame(uint64_t frame_index, std::size_t frame_size);
+
+    static constexpr uint32_t MIN_SUBFRAME_SLICES = 4;  ///< Slices per frame used when handing out parts early.
+    static constexpr uint32_t MAX_OUTPUT_BLOCKS = 4;  ///< Parts per frame; the stream protocol carries at most 4 FEC blocks.
+
     NV_ENC_OUTPUT_PTR output_bitstream = nullptr;
+    std::vector<uint32_t> slice_offsets;  ///< Slice offsets reported by sub-frame readback, sized for one offset per macroblock.
 
     struct {
       uint64_t last_encoded_frame_index = 0;

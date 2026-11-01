@@ -1586,17 +1586,29 @@ namespace stream {
         }
       }
 
+      // A frame handed out in parts travels as one FEC block per part, with the frame header only in the first part
+      const bool is_frame_part = packet->fec_block_count > 0;
+      const bool is_first_part = !is_frame_part || packet->fec_block_index == 0;
+
       video_short_frame_header_t frame_header = {};
       frame_header.headerType = 0x01;  // Short header type
       frame_header.frameType = packet->is_idr()                     ? 2 :
                                packet->after_ref_frame_invalidation ? 5 :
                                                                       1;
-      frame_header.lastPayloadLen = (payload.size() + sizeof(frame_header)) % (session->config.packetsize - sizeof(NV_VIDEO_PACKET));
-      if (frame_header.lastPayloadLen == 0) {
+      if (is_frame_part) {
+        // The frame size is unknown when its first part leaves. H.264/HEVC clients don't trim the last packet
+        // since Annex B tolerates trailing zero padding, so report a full packet.
         frame_header.lastPayloadLen = session->config.packetsize - sizeof(NV_VIDEO_PACKET);
+      } else {
+        frame_header.lastPayloadLen = (payload.size() + sizeof(frame_header)) % (session->config.packetsize - sizeof(NV_VIDEO_PACKET));
+        if (frame_header.lastPayloadLen == 0) {
+          frame_header.lastPayloadLen = session->config.packetsize - sizeof(NV_VIDEO_PACKET);
+        }
       }
 
-      if (packet->frame_timestamp) {
+      if (!is_first_part) {
+        frame_header.frame_processing_latency = 0;
+      } else if (packet->frame_timestamp) {
         auto duration_to_latency = [](const std::chrono::steady_clock::duration &duration) {
           const auto duration_us = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
           return (uint16_t) std::clamp<decltype(duration_us)>((duration_us + 50) / 100, 0, std::numeric_limits<uint16_t>::max());
@@ -1614,7 +1626,9 @@ namespace stream {
       // Insert space for packet headers
       auto blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;
       auto payload_blocksize = blocksize - sizeof(video_packet_raw_t);
-      auto payload_new = concat_and_insert(sizeof(video_packet_raw_t), payload_blocksize, std::string_view {(char *) &frame_header, sizeof(frame_header)}, payload);
+      // A zero-length view still points at valid memory, which concat_and_insert() offsets from
+      const auto header_view = std::string_view {(char *) &frame_header, is_first_part ? sizeof(frame_header) : 0};
+      auto payload_new = concat_and_insert(sizeof(video_packet_raw_t), payload_blocksize, header_view, payload);
 
       payload = std::string_view {(char *) payload_new.data(), payload_new.size()};
 
@@ -1641,6 +1655,19 @@ namespace stream {
         fecPercentage = 0;
         fec_blocks_needed = MAX_FEC_BLOCKS;
       }
+
+      // A frame part must fit a single FEC block, since the other blocks of the frame belong to the other parts
+      if (is_frame_part && fec_blocks_needed > 1) {
+        BOOST_LOG(warning) << "Skipping FEC for abnormally large frame part (needed "sv << fec_blocks_needed << " FEC blocks)"sv;
+        fecPercentage = 0;
+      }
+      if (is_frame_part) {
+        fec_blocks_needed = 1;
+      }
+
+      // Position of this packet's blocks within the whole frame, as announced to the client
+      const int frame_block_offset = is_frame_part ? packet->fec_block_index : 0;
+      const int frame_block_count = is_frame_part ? packet->fec_block_count : fec_blocks_needed;
 
       std::array<std::string_view, MAX_FEC_BLOCKS> fec_blocks;
       auto fec_blocks_begin = std::begin(fec_blocks);
@@ -1701,7 +1728,7 @@ namespace stream {
 
             // Match multiFecFlags with Moonlight
             inspect->packet.multiFecFlags = 0x10;
-            inspect->packet.multiFecBlocks = (blockIndex << 4) | ((fec_blocks_needed - 1) << 6);
+            inspect->packet.multiFecBlocks = ((frame_block_offset + blockIndex) << 4) | ((frame_block_count - 1) << 6);
 
             inspect->packet.flags = FLAG_CONTAINS_PIC_DATA;
             if (x == 0) {
@@ -1757,7 +1784,7 @@ namespace stream {
             inspect->rtp.sequenceNumber = util::endian::big<uint16_t>(lowseq + x);
             inspect->rtp.timestamp = util::endian::big<uint32_t>(timestamp);
 
-            inspect->packet.multiFecBlocks = (blockIndex << 4) | ((fec_blocks_needed - 1) << 6);
+            inspect->packet.multiFecBlocks = ((frame_block_offset + blockIndex) << 4) | ((frame_block_count - 1) << 6);
             inspect->packet.frameIndex = (uint32_t) packet->frame_index();
 
             // Encrypt this shard if video encryption is enabled

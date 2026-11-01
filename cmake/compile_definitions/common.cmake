@@ -126,6 +126,20 @@ if(WIN32)
             $<TARGET_OBJECTS:nvenc_sdk_1300>
             $<TARGET_OBJECTS:nvenc_sdk_1301>
     )
+elseif(CUDA_FOUND)
+    # Linux native NVENC fed from CUDA memory, built against the single bundled SDK version
+    set(NVENC_LINUX_SOURCES
+            "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_base.cpp"
+            "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_cuda.cpp"
+            "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_utils.cpp"
+    )
+    set_source_files_properties(${NVENC_LINUX_SOURCES} PROPERTIES
+            COMPILE_DEFINITIONS "NVENC_NAMESPACE=nvenc_1301;NVENC_SDK_VERSION=1301")
+    list(APPEND NVENC_SOURCES
+            ${NVENC_LINUX_SOURCES}
+            "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_cuda.h"
+            "${CMAKE_SOURCE_DIR}/src/nvenc/nvenc_cuda_interface.h"
+    )
 endif()
 
 list(APPEND PLATFORM_TARGET_FILES ${NVENC_SOURCES})

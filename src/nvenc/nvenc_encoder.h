@@ -6,6 +6,8 @@
 
 // standard includes
 #include <cstdint>
+#include <functional>
+#include <vector>
 
 // local includes
 #include "nvenc_config.h"
@@ -21,6 +23,14 @@ namespace video {
 }  // namespace video
 
 namespace nvenc {
+
+  /**
+   * @brief Receives one part of a frame that NVENC finished while the rest is still being encoded.
+   *
+   * Parameters: encoded bytes of the part, index of the part, total number of parts in the frame,
+   * and whether the frame follows reference-frame invalidation.
+   */
+  using encoded_block_callback_t = std::function<void(std::vector<std::uint8_t> &&, std::uint32_t, std::uint32_t, bool)>;
 
   /**
    * @brief SDK-neutral standalone NVENC encoder interface.
@@ -61,6 +71,20 @@ namespace nvenc {
      * @return Encoded frame.
      */
     virtual nvenc_encoded_frame encode_frame(std::uint64_t frame_index, bool force_idr) = 0;
+
+    /**
+     * @brief Encode the next frame, handing out each group of slices as soon as NVENC finishes it.
+     *
+     * Falls back to a whole-frame encode when sub-frame output is unavailable or not suitable for the frame.
+     *
+     * @param frame_index Frame index that uniquely identifies the frame.
+     * @param force_idr Whether to encode the frame as a forced IDR.
+     * @param on_block Called for every finished part of the frame, in order.
+     * @return Frame metadata; `data` is empty when the frame was delivered through `on_block`.
+     */
+    virtual nvenc_encoded_frame encode_frame_in_blocks(std::uint64_t frame_index, bool force_idr, const encoded_block_callback_t &on_block) {
+      return encode_frame(frame_index, force_idr);
+    }
 
     /**
      * @brief Invalidate reference frames in the requested range.
