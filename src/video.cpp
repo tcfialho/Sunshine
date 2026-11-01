@@ -1598,11 +1598,11 @@ namespace video {
     display_wp = disp;
 
     constexpr auto capture_buffer_size = 12;
-    std::list<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
+    std::vector<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
 
     std::vector<std::optional<std::chrono::steady_clock::time_point>> imgs_used_timestamps;
     const std::chrono::seconds trim_timeot = 3s;
-    auto trim_imgs = [&]() {
+    auto trim_imgs = [&](const std::chrono::steady_clock::time_point &now) {
       // count allocated and used within current pool
       size_t allocated_count = 0;
       size_t used_count = 0;
@@ -1616,7 +1616,6 @@ namespace video {
       }
 
       // remember the timestamp of currently used count
-      const auto now = std::chrono::steady_clock::now();
       if (imgs_used_timestamps.size() <= used_count) {
         imgs_used_timestamps.resize(used_count + 1);
       }
@@ -1650,6 +1649,9 @@ namespace video {
       }
     };
 
+    uint32_t frame_counter = 0;
+    auto last_trim = std::chrono::steady_clock::now();
+
     auto pull_free_image_callback = [&](std::shared_ptr<platf::img_t> &img_out) -> bool {
       img_out.reset();
       while (capture_ctx_queue->running()) {
@@ -1658,9 +1660,8 @@ namespace video {
           if (*it && it->use_count() == 1) {
             img_out = *it;
             if (it != imgs.begin()) {
-              // move image to the front of the list to prioritize its reusal
-              imgs.erase(it);
-              imgs.push_front(img_out);
+              // move image to the front of the vector to prioritize its reusal
+              std::rotate(imgs.begin(), it, it + 1);
             }
             break;
           }
@@ -1673,17 +1674,23 @@ namespace video {
               *it = disp->alloc_img();
               img_out = *it;
               if (it != imgs.begin()) {
-                // move image to the front of the list to prioritize its reusal
-                imgs.erase(it);
-                imgs.push_front(img_out);
+                // move image to the front of the vector to prioritize its reusal
+                std::rotate(imgs.begin(), it, it + 1);
               }
               break;
             }
           }
         }
         if (img_out) {
-          // trim allocated but unused portion of the pool based on timeouts
-          trim_imgs();
+          // trim allocated but unused portion of the pool periodically (avoiding per-frame hotpath overhead)
+          if (++frame_counter >= 60) {
+            frame_counter = 0;
+            auto now = std::chrono::steady_clock::now();
+            if (now - last_trim >= 1s) {
+              trim_imgs(now);
+              last_trim = now;
+            }
+          }
           img_out->frame_timestamp.reset();
           return true;
         } else {

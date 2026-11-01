@@ -800,17 +800,33 @@ namespace stream {
      * @brief Reed-Solomon FEC encoder state for video packets.
      */
     struct fec_t {
-      size_t data_shards;  ///< Number of original packet shards in each FEC block.
-      size_t nr_shards;  ///< Total data and recovery shards generated for each FEC block.
-      size_t percentage;  ///< Recovery-shard percentage requested for the stream.
+      size_t data_shards {0};  ///< Number of original packet shards in each FEC block.
+      size_t nr_shards {0};  ///< Total data and recovery shards generated for each FEC block.
+      size_t percentage {0};  ///< Recovery-shard percentage requested for the stream.
 
-      size_t blocksize;  ///< Bytes reserved for the payload portion of each shard.
-      size_t prefixsize;  ///< Bytes reserved before each shard payload for protocol headers.
-      util::buffer_t<char> shards;  ///< Contiguous backing storage for all encoded FEC shards.
-      util::buffer_t<char> headers;  ///< Backing storage for the RTP/FEC headers attached to shards.
-      util::buffer_t<uint8_t *> shards_p;  ///< Pointer table passed to the Reed-Solomon encoder.
+      size_t blocksize {0};  ///< Bytes reserved for the payload portion of each shard.
+      size_t prefixsize {0};  ///< Bytes reserved before each shard payload for protocol headers.
+      std::vector<char> shards;  ///< Contiguous backing storage for all encoded FEC shards.
+      std::vector<char> headers;  ///< Backing storage for the RTP/FEC headers attached to shards.
+      std::vector<uint8_t *> shards_p;  ///< Pointer table passed to the Reed-Solomon encoder.
 
       std::vector<platf::buffer_descriptor_t> payload_buffers;  ///< Platform send descriptors for FEC payload buffers.
+
+      // Pre-allocated static buffer for Reed-Solomon instance to eliminate per-block heap allocation
+      alignas(64) uint8_t rs_buf[131072];
+      int cached_ds {-1};
+      int cached_ps {-1};
+      reed_solomon *cached_rs {nullptr};
+
+      reed_solomon *get_rs(int ds, int ps) {
+        if (cached_rs && cached_ds == ds && cached_ps == ps) {
+          return cached_rs;
+        }
+        cached_ds = ds;
+        cached_ps = ps;
+        cached_rs = reed_solomon_new_static(rs_buf, sizeof(rs_buf), ds, ps);
+        return cached_rs;
+      }
 
       /**
        * @brief Return the FEC shard data pointer for a packet-group element.
@@ -840,84 +856,81 @@ namespace stream {
       size_t size() const {
         return nr_shards;
       }
+
+      void encode(const std::string_view &payload, size_t blksize, size_t fecpct, size_t minparityshards, size_t pfxsize) {
+        auto payload_size = payload.size();
+        blocksize = blksize;
+        prefixsize = pfxsize;
+
+        auto pad = payload_size % blocksize != 0;
+
+        auto aligned_data_shards = payload_size / blocksize;
+        data_shards = aligned_data_shards + (pad ? 1 : 0);
+        auto parity_shards = (data_shards * fecpct + 99) / 100;
+
+        // increase the FEC percentage for this frame if the parity shard minimum is not met
+        if (parity_shards < minparityshards && fecpct != 0) {
+          parity_shards = minparityshards;
+          fecpct = (100 * parity_shards) / data_shards;
+
+          BOOST_LOG(verbose) << "Increasing FEC percentage to "sv << fecpct << " to meet parity shard minimum"sv << std::endl;
+        }
+
+        percentage = fecpct;
+        nr_shards = data_shards + parity_shards;
+
+        auto parity_shard_offset = pad ? 1 : 0;
+        size_t shards_needed = (parity_shard_offset + parity_shards) * blocksize;
+        shards.resize(shards_needed);
+
+        shards_p.resize(nr_shards);
+
+        payload_buffers.clear();
+        payload_buffers.reserve(2);
+
+        // Point into the payload buffer for all except the final padded data shard
+        auto next = std::begin(payload);
+        for (auto x = 0; x < aligned_data_shards; ++x) {
+          shards_p[x] = (uint8_t *) next;
+          next += blocksize;
+        }
+        payload_buffers.emplace_back(std::begin(payload), aligned_data_shards * blocksize);
+
+        // If the last data shard needs to be zero-padded, we must use the shards buffer
+        if (pad) {
+          shards_p[aligned_data_shards] = (uint8_t *) &shards[0];
+
+          auto copy_len = std::min<size_t>(blocksize, std::end(payload) - next);
+          std::memcpy(shards_p[aligned_data_shards], next, copy_len);
+          if (copy_len < blocksize) {
+            // Zero any additional space after the end of the payload
+            std::memset(shards_p[aligned_data_shards] + copy_len, 0, blocksize - copy_len);
+          }
+        }
+
+        // Add a payload buffer describing the shard buffer
+        payload_buffers.emplace_back(shards.data(), shards.size());
+
+        headers.resize(nr_shards * prefixsize);
+
+        if (percentage != 0) {
+          // Point into our allocated buffer for the parity shards
+          for (auto x = 0; x < parity_shards; ++x) {
+            shards_p[data_shards + x] = (uint8_t *) &shards[(parity_shard_offset + x) * blocksize];
+          }
+
+          auto *rs = get_rs((int) data_shards, (int) parity_shards);
+          if (rs) {
+            reed_solomon_encode(rs, shards_p.data(), (int) nr_shards, (int) blocksize);
+          }
+        }
+      }
     };
 
-    static fec_t encode(const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
-      auto payload_size = payload.size();
-
-      auto pad = payload_size % blocksize != 0;
-
-      auto aligned_data_shards = payload_size / blocksize;
-      auto data_shards = aligned_data_shards + (pad ? 1 : 0);
-      auto parity_shards = (data_shards * fecpercentage + 99) / 100;
-
-      // increase the FEC percentage for this frame if the parity shard minimum is not met
-      if (parity_shards < minparityshards && fecpercentage != 0) {
-        parity_shards = minparityshards;
-        fecpercentage = (100 * parity_shards) / data_shards;
-
-        BOOST_LOG(verbose) << "Increasing FEC percentage to "sv << fecpercentage << " to meet parity shard minimum"sv << std::endl;
-      }
-
-      auto nr_shards = data_shards + parity_shards;
-
-      // If we need to store a zero-padded data shard, allocate that first to
-      // to keep the shards in order and reduce buffer fragmentation
-      auto parity_shard_offset = pad ? 1 : 0;
-      util::buffer_t<char> shards {(parity_shard_offset + parity_shards) * blocksize};
-      util::buffer_t<uint8_t *> shards_p {nr_shards};
-      std::vector<platf::buffer_descriptor_t> payload_buffers;
-      payload_buffers.reserve(2);
-
-      // Point into the payload buffer for all except the final padded data shard
-      auto next = std::begin(payload);
-      for (auto x = 0; x < aligned_data_shards; ++x) {
-        shards_p[x] = (uint8_t *) next;
-        next += blocksize;
-      }
-      payload_buffers.emplace_back(std::begin(payload), aligned_data_shards * blocksize);
-
-      // If the last data shard needs to be zero-padded, we must use the shards buffer
-      if (pad) {
-        shards_p[aligned_data_shards] = (uint8_t *) &shards[0];
-
-        // GCC doesn't figure out that std::copy_n() can be replaced with memcpy() here
-        // and ends up compiling a horribly slow element-by-element copy loop, so we
-        // help it by using memcpy()/memset() directly.
-        auto copy_len = std::min<size_t>(blocksize, std::end(payload) - next);
-        std::memcpy(shards_p[aligned_data_shards], next, copy_len);
-        if (copy_len < blocksize) {
-          // Zero any additional space after the end of the payload
-          std::memset(shards_p[aligned_data_shards] + copy_len, 0, blocksize - copy_len);
-        }
-      }
-
-      // Add a payload buffer describing the shard buffer
-      payload_buffers.emplace_back(std::begin(shards), shards.size());
-
-      if (fecpercentage != 0) {
-        // Point into our allocated buffer for the parity shards
-        for (auto x = 0; x < parity_shards; ++x) {
-          shards_p[data_shards + x] = (uint8_t *) &shards[(parity_shard_offset + x) * blocksize];
-        }
-
-        // packets = parity_shards + data_shards
-        rs_t rs {reed_solomon_new((int) data_shards, (int) parity_shards)};
-
-        reed_solomon_encode(rs.get(), shards_p.begin(), (int) nr_shards, (int) blocksize);
-      }
-
-      return {
-        data_shards,
-        nr_shards,
-        fecpercentage,
-        blocksize,
-        prefixsize,
-        std::move(shards),
-        util::buffer_t<char> {nr_shards * prefixsize},
-        std::move(shards_p),
-        std::move(payload_buffers),
-      };
+    [[maybe_unused]] static fec_t encode(const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
+      fec_t res;
+      res.encode(payload, blocksize, fecpercentage, minparityshards, prefixsize);
+      return res;
     }
   }  // namespace fec
 
@@ -1536,6 +1549,7 @@ namespace stream {
     logging::time_delta_periodic_logger frame_network_latency_logger(debug, "Network: frame's overall network latency");
 
     crypto::aes_t iv(12);
+    fec::fec_t fec_state;
 
     auto timer = platf::create_high_precision_timer();
     if (!timer || !*timer) {
@@ -1669,7 +1683,7 @@ namespace stream {
         // Generic Segmentation Offload on Linux can't do more than 64.
         send_batch_size = std::min<size_t>(64, send_batch_size);
 
-        // Don't ignore the last ratecontrol group of the previous frame
+        // Preserve pacing debt from the previous frame; compensation is applied after the first batch
         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
 
         size_t ratecontrol_frame_packets_sent = 0;
@@ -1700,12 +1714,13 @@ namespace stream {
 
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
-          auto shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          fec_state.encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          auto &shards = fec_state;
           frame_fec_latency_logger.second_point_now_and_log();
 
           auto peer_address = session->video.peer.address();
           auto batch_info = platf::batched_send_info_t {
-            shards.headers.begin(),
+            shards.headers.empty() ? nullptr : shards.headers.data(),
             shards.prefixsize,
             shards.payload_buffers,
             shards.blocksize,
@@ -1767,22 +1782,6 @@ namespace stream {
             }
 
             if (x - next_shard_to_send + 1 >= send_batch_size || x + 1 == shards.size()) {
-              // Do pacing within the frame.
-              // Also trigger pacing before the first send_batch() of the frame
-              // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
-                auto due = ratecontrol_frame_start +
-                           std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                             ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
-
-                auto now = std::chrono::steady_clock::now();
-                if (now < due) {
-                  timer->sleep_for(due - now);
-                }
-
-                ratecontrol_group_packets_sent = 0;
-              }
-
               size_t current_batch_size = x - next_shard_to_send + 1;
               batch_info.block_offset = next_shard_to_send;
               batch_info.block_count = current_batch_size;
@@ -1812,6 +1811,21 @@ namespace stream {
               ratecontrol_group_packets_sent += current_batch_size;
               ratecontrol_frame_packets_sent += current_batch_size;
               next_shard_to_send = x + 1;
+
+              // Do pacing after sending the batch so the initial batch flies out immediately without delay.
+              // Pacing debt from the previous frame or rate limit overflow is compensated here.
+              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || x + 1 == shards.size()) {
+                auto due = ratecontrol_frame_start +
+                           std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
+                             ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
+
+                auto now = std::chrono::steady_clock::now();
+                if (now < due) {
+                  timer->sleep_for(due - now);
+                }
+
+                ratecontrol_group_packets_sent = 0;
+              }
             }
           }
 

@@ -3,10 +3,13 @@
  * @brief Definitions for CUDA encoding.
  */
 // standard includes
+#include <algorithm>
 #include <bitset>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <filesystem>
 #include <thread>
+#include <vector>
 
 // lib includes
 #include <ffnvcodec/dynlink_loader.h>
@@ -535,23 +538,20 @@ namespace cuda {
       if (descriptor.sequence == 0) {
         // For dummy images, use a blank RGB texture instead of importing a DMA-BUF
         rgb = egl::create_blank(img);
+        current_texture = rgb->tex[0];
       } else if (descriptor.sequence > sequence) {
         sequence = descriptor.sequence;
 
-        rgb = egl::rgb_t {};
-
-        auto rgb_opt = egl::import_source(display.get(), descriptor.sd);
-
-        if (!rgb_opt) {
+        auto texture = import_cached(descriptor.sd);
+        if (!texture) {
           return -1;
         }
-
-        rgb = std::move(*rgb_opt);
+        current_texture = *texture;
       }
 
       auto fmt_desc = av_pix_fmt_desc_get(sw_format);
 
-      sws.load_vram(descriptor, offset_x, offset_y, rgb->tex[0], is_yuv444);
+      sws.load_vram(descriptor, offset_x, offset_y, current_texture, is_yuv444);
 
       if (is_yuv444) {
         // Perform the color conversion and scaling in GL
@@ -632,7 +632,69 @@ namespace cuda {
     int width;  ///< Frame or display width in pixels.
 
     std::uint64_t sequence;  ///< Capture sequence number associated with the frame.
-    egl::rgb_t rgb;  ///< Imported RGB source image used before CUDA conversion.
+    egl::rgb_t rgb;  ///< Blank RGB texture used for dummy frames.
+
+    /**
+     * @brief EGL import of a compositor buffer, reused while the same DMA-BUF keeps coming back.
+     */
+    struct cached_import_t {
+      dev_t dev;  ///< Device of the DMA-BUF inode.
+      ino_t ino;  ///< DMA-BUF inode, unique per underlying buffer.
+      egl::surface_descriptor_t layout;  ///< Layout the import was created with (fds ignored).
+      egl::rgb_t rgb;  ///< Imported RGB texture.
+    };
+
+    static constexpr std::size_t MAX_CACHED_IMPORTS = 4;  ///< Compositor swapchains rotate 2-4 buffers.
+    std::vector<cached_import_t> import_cache;  ///< Most recently used import last.
+    int current_texture {};  ///< Texture loaded for the current frame.
+
+    /**
+     * @brief Check whether a cached import matches the buffer identity and layout of a new frame.
+     */
+    static bool is_same_buffer(const cached_import_t &entry, const struct stat &st, const egl::surface_descriptor_t &sd) {
+      const auto &layout = entry.layout;
+      return entry.dev == st.st_dev && entry.ino == st.st_ino &&
+             layout.width == sd.width && layout.height == sd.height &&
+             layout.fourcc == sd.fourcc && layout.modifier == sd.modifier &&
+             std::equal(std::begin(sd.pitches), std::end(sd.pitches), std::begin(layout.pitches)) &&
+             std::equal(std::begin(sd.offsets), std::end(sd.offsets), std::begin(layout.offsets));
+    }
+
+    /**
+     * @brief Return the texture for a DMA-BUF, importing it only the first time it is seen.
+     *
+     * @param sd Surface descriptor of the captured frame.
+     * @return Texture name, or empty when the import fails.
+     */
+    std::optional<int> import_cached(const egl::surface_descriptor_t &sd) {
+      struct stat st {};
+      if (fstat(sd.fds[0], &st) != 0) {
+        auto rgb_opt = egl::import_source(display.get(), sd);
+        if (!rgb_opt) {
+          return std::nullopt;
+        }
+        rgb = std::move(*rgb_opt);
+        return rgb->tex[0];
+      }
+
+      auto hit = std::find_if(import_cache.begin(), import_cache.end(), [&](const cached_import_t &entry) {
+        return is_same_buffer(entry, st, sd);
+      });
+      if (hit != import_cache.end()) {
+        std::rotate(hit, hit + 1, import_cache.end());
+        return import_cache.back().rgb->tex[0];
+      }
+
+      auto rgb_opt = egl::import_source(display.get(), sd);
+      if (!rgb_opt) {
+        return std::nullopt;
+      }
+      if (import_cache.size() >= MAX_CACHED_IMPORTS) {
+        import_cache.erase(import_cache.begin());
+      }
+      import_cache.push_back(cached_import_t {st.st_dev, st.st_ino, sd, std::move(*rgb_opt)});
+      return import_cache.back().rgb->tex[0];
+    }
 
     cu_resources cu_res;  ///< CUDA graphics resources registered for the current frame.
 
