@@ -35,6 +35,7 @@ namespace {
     }
   }
   inline void nap_ns(long ns) {
+    // PR_SET_TIMERSLACK vale para a thread inteira (afeta tambem outros sleeps desta thread)
     static thread_local bool slack_set = [] {
       prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
       return true;
@@ -875,6 +876,7 @@ namespace NVENC_NAMESPACE {
     uint32_t bytes_sent = 0;
     auto phase_t0 = std::chrono::steady_clock::now();
     static thread_local long ewma_slice[MAX_OUTPUT_BLOCKS + 1] = {600000, 400000, 400000, 400000, 400000};
+    static_assert(MAX_OUTPUT_BLOCKS == 4, "ewma_slice defaults assume 4 output blocks");
     uint32_t seen_slices_n = 0;
 
     for (;;) {
@@ -886,10 +888,13 @@ namespace NVENC_NAMESPACE {
       const auto status = nvenc->nvEncLockBitstream(encoder, &lock_bitstream);
       if (status == NV_ENC_ERR_LOCK_BUSY || status == NV_ENC_ERR_ENCODER_BUSY) {
         const auto el_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - phase_t0).count();
-        if (el_ns < ewma_slice[blocks_sent < MAX_OUTPUT_BLOCKS ? blocks_sent : MAX_OUTPUT_BLOCKS] * 90 / 100) {
+        const long pred_ns = ewma_slice[blocks_sent < MAX_OUTPUT_BLOCKS ? blocks_sent : MAX_OUTPUT_BLOCKS];
+        if (el_ns < pred_ns * 90 / 100) {
           nap_ns(10000);
-        } else {
+        } else if (el_ns < pred_ns * 2 && el_ns < 1000000) {
           relax_n(8);
+        } else {
+          std::this_thread::yield();  // stall/IDR/4K: limita o spin e devolve o core (comportamento original)
         }
         continue;
       }
