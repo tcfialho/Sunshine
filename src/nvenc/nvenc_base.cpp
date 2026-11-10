@@ -873,9 +873,9 @@ namespace NVENC_NAMESPACE {
     const uint32_t block_count = std::min(slices, MAX_OUTPUT_BLOCKS);
     uint32_t blocks_sent = 0;
     uint32_t bytes_sent = 0;
-    const auto wait_t0 = std::chrono::steady_clock::now();
-    static thread_local long ewma_ns = 600000;
-    bool first_ok = false;
+    auto phase_t0 = std::chrono::steady_clock::now();
+    static thread_local long ewma_slice[MAX_OUTPUT_BLOCKS + 1] = {600000, 400000, 400000, 400000, 400000};
+    uint32_t seen_slices_n = 0;
 
     for (;;) {
       NV_ENC_LOCK_BITSTREAM lock_bitstream = {.version = NV_ENC_LOCK_BITSTREAM_VER};
@@ -885,9 +885,9 @@ namespace NVENC_NAMESPACE {
 
       const auto status = nvenc->nvEncLockBitstream(encoder, &lock_bitstream);
       if (status == NV_ENC_ERR_LOCK_BUSY || status == NV_ENC_ERR_ENCODER_BUSY) {
-        const auto el_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wait_t0).count();
-        if (el_ns < ewma_ns * 6 / 10) {
-          nap_ns(20000);
+        const auto el_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - phase_t0).count();
+        if (el_ns < ewma_slice[blocks_sent < MAX_OUTPUT_BLOCKS ? blocks_sent : MAX_OUTPUT_BLOCKS] * 90 / 100) {
+          nap_ns(10000);
         } else {
           relax_n(8);
         }
@@ -898,10 +898,13 @@ namespace NVENC_NAMESPACE {
         return {};
       }
 
-      if (!first_ok) {
-        first_ok = true;
-        const auto el_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wait_t0).count();
-        ewma_ns = (ewma_ns * 7 + el_ns) / 8;
+      if (lock_bitstream.numSlices > seen_slices_n) {
+        const auto now_t = std::chrono::steady_clock::now();
+        const auto el_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now_t - phase_t0).count();
+        const uint32_t idx = blocks_sent < MAX_OUTPUT_BLOCKS ? blocks_sent : MAX_OUTPUT_BLOCKS;
+        ewma_slice[idx] = (ewma_slice[idx] * 7 + el_ns) / 8;
+        phase_t0 = now_t;
+        seen_slices_n = lock_bitstream.numSlices;
       }
       // hwEncodeStatus: 1 while slices are still being encoded, 2 once the whole frame is done
       const bool complete = lock_bitstream.hwEncodeStatus == 2;
@@ -947,7 +950,14 @@ namespace NVENC_NAMESPACE {
         return {{}, output_timestamp, idr, after_rfi};
       }
 
-      std::this_thread::yield();
+      {
+        const auto el_t = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - phase_t0).count();
+        if (el_t < ewma_slice[blocks_sent < MAX_OUTPUT_BLOCKS ? blocks_sent : MAX_OUTPUT_BLOCKS] * 90 / 100) {
+          nap_ns(10000);
+        } else {
+          std::this_thread::yield();
+        }
+      }
     }
   }
 
