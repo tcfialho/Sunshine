@@ -1,0 +1,38 @@
+# Perfil do BASE (perf record -F 3999 --call-graph dwarf, thread session::video, 12 s, stream real 1080p120 + clip)
+# Top simbolos (self, % da thread):
+    12.01%  libnvidia-encode.so.615.78.08   [.] 0x000000000002751e
+     7.31%  [kernel.kallsyms]               [k] __schedule
+     7.08%  [kernel.kallsyms]               [k] entry_SYSRETQ_unsafe_stack
+     6.65%  [kernel.kallsyms]               [k] do_syscall_64
+     6.16%  [kernel.kallsyms]               [k] native_sched_clock
+     3.57%  libc.so.6                       [.] __sched_yield
+     3.56%  [kernel.kallsyms]               [k] entry_SYSCALL_64
+     2.76%  [kernel.kallsyms]               [k] update_curr
+     2.42%  [kernel.kallsyms]               [k] _raw_spin_lock
+     1.90%  libnvcuvid.so.615.78.08         [.] 0x00000000000bc30a
+     1.73%  [kernel.kallsyms]               [k] entry_SYSCALL_64_after_hwframe
+     1.40%  libmimalloc.so.3.5              [.] mi_malloc
+
+# Inclusivo (children):
+46.19% __sched_yield (syscall+schedule) chamado de nvenc_base::encode_frame_in_blocks nvenc_base.cpp:856/861 (this_thread::yield)
+12.01% libnvidia-encode+0x2751e (laco interno de nvEncLockBitstream doNotWait)
+33.1% do_syscall_64; 18.4% schedule/__schedule; 7.3% sched_clock_cpu (native_sched_clock 6.2% self)
+
+# Anotacao do call site (addr2line no base nao-stripado): 0x1bd40fd = __gthread_yield <- std::this_thread::yield <- nvenc_base::encode_frame_in_blocks (nvenc_base.cpp:858-863)
+
+# RE-PERFIL DO CAMPEAO (base + R2H3), Rodada 5
+    12.65%  libnvidia-encode.so.615.78.08   [.] 0x000000000002751e
+     7.07%  [kernel.kallsyms]               [k] entry_SYSRETQ_unsafe_stack
+     6.55%  libc.so.6                       [.] __sched_yield
+     5.84%  [kernel.kallsyms]               [k] __schedule
+     3.77%  [kernel.kallsyms]               [k] entry_SYSCALL_64
+     2.99%  [kernel.kallsyms]               [k] _raw_spin_lock
+     2.51%  [kernel.kallsyms]               [k] native_sched_clock
+     2.38%  [kernel.kallsyms]               [k] do_syscall_64
+inclusivo:
+    41.59%     6.55%  [.] __sched_yield
+    26.97%     1.72%  [.] entry_SYSCALL_64_after_hwframe
+    25.05%     2.38%  [.] do_syscall_64
+    20.07%     0.00%  [.] 0x00007fcc0957c674
+    19.23%     0.38%  [.] x64_sys_call.cold
+    17.08%     0.21%  [.] schedule

@@ -1,0 +1,51 @@
+--- a/src/nvenc/nvenc_base.cpp
++++ b/src/nvenc/nvenc_base.cpp
+@@ -22,6 +22,28 @@
+ #include "src/config.h"
+ #include "src/logging.h"
+ #include "src/utility.h"
++
++// deep-code-opt helpers (hipoteses de espera do NVENC)
++#include <immintrin.h>
++#include <sys/prctl.h>
++#include <time.h>
++#include <cstring>
++namespace {
++  inline void relax_n(int n) {
++    for (int i = 0; i < n; ++i) {
++      _mm_pause();
++    }
++  }
++  inline void nap_ns(long ns) {
++    static thread_local bool slack_set = [] {
++      prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
++      return true;
++    }();
++    (void) slack_set;
++    timespec ts {0, ns};
++    clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, nullptr);
++  }
++}  // namespace
+ 
+ namespace {
+ 
+@@ -851,6 +873,10 @@
+     const uint32_t block_count = std::min(slices, MAX_OUTPUT_BLOCKS);
+     uint32_t blocks_sent = 0;
+     uint32_t bytes_sent = 0;
++    uint32_t block_end_tbl[MAX_OUTPUT_BLOCKS] = {};
++    for (uint32_t bi = 0; bi < block_count; ++bi) {
++      block_end_tbl[bi] = (bi + 1) * slices / block_count;
++    }
+ 
+     for (;;) {
+       NV_ENC_LOCK_BITSTREAM lock_bitstream = {.version = NV_ENC_LOCK_BITSTREAM_VER};
+@@ -874,7 +900,7 @@
+ 
+       // Hand out every block whose slices are all finished
+       while (blocks_sent < block_count) {
+-        const uint32_t block_end_slice = (blocks_sent + 1) * slices / block_count;
++        const uint32_t block_end_slice = block_end_tbl[blocks_sent];
+         if (!complete && lock_bitstream.numSlices < block_end_slice) {
+           break;
+         }

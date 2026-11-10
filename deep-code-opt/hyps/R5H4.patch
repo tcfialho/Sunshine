@@ -1,0 +1,15 @@
+--- a/src/nvenc/nvenc_base.cpp
++++ b/src/nvenc/nvenc_base.cpp
+@@ -920,7 +920,11 @@
+                                slice_offsets[block_end_slice];
+         block_end = std::max(block_end, bytes_sent);
+ 
+-        std::vector<uint8_t> block {data_pointer + bytes_sent, data_pointer + block_end};
++        const size_t blk_len = block_end - bytes_sent;
++        std::vector<uint8_t> block(blk_len);
++        if (blk_len) {
++          std::memcpy(block.data(), data_pointer + bytes_sent, blk_len);
++        }
+         if (block.empty()) {
+           // The block count is already announced to the client, so an empty part must still carry a byte;
+           // a zero byte is valid padding between Annex B NAL units

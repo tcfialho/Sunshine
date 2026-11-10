@@ -1,0 +1,113 @@
+{
+ "name": "asisA1",
+ "pid": 16751,
+ "exe_sha": "90d56a4413683da9",
+ "windows": [
+  {
+   "frames": 1816,
+   "fps": 121.07,
+   "temp_c": 61.0,
+   "sched_yield_per_s": 982052,
+   "cycles_per_frame": {
+    "video": 16701213,
+    "capture": 178861,
+    "send": 596873,
+    "ctrl": 676559
+   },
+   "frame_gap_ms": {
+    "50": 8.364,
+    "95": 8.877,
+    "99": 9.168
+   },
+   "burst_span_ms": {
+    "50": 0.762,
+    "95": 1.674,
+    "99": 1.691
+   },
+   "net_pkts_per_s": 3918
+  },
+  {
+   "frames": 1815,
+   "fps": 121.0,
+   "temp_c": 62.0,
+   "sched_yield_per_s": 2068238,
+   "cycles_per_frame": {
+    "video": 33835623,
+    "capture": 186602,
+    "send": 592958,
+    "ctrl": 797304
+   },
+   "frame_gap_ms": {
+    "50": 8.324,
+    "95": 10.857,
+    "99": 13.033
+   },
+   "burst_span_ms": {
+    "50": 1.926,
+    "95": 2.092,
+    "99": 2.17
+   },
+   "net_pkts_per_s": 3905
+  },
+  {
+   "frames": 1819,
+   "fps": 121.27,
+   "temp_c": 62.0,
+   "sched_yield_per_s": 2071124,
+   "cycles_per_frame": {
+    "video": 33832181,
+    "capture": 201502,
+    "send": 566382,
+    "ctrl": 555016
+   },
+   "frame_gap_ms": {
+    "50": 8.306,
+    "95": 10.877,
+    "99": 13.233
+   },
+   "burst_span_ms": {
+    "50": 1.924,
+    "95": 2.102,
+    "99": 2.204
+   },
+   "net_pkts_per_s": 3925
+  }
+ ],
+ "summary": {
+  "video_cycles_per_frame": {
+   "median": 33832181,
+   "mad_pct": 0.01,
+   "n": 3
+  },
+  "ctrl_cycles_per_frame": {
+   "median": 676559,
+   "mad_pct": 17.847,
+   "n": 3
+  },
+  "burst_span_p50_ms": {
+   "median": 1.924,
+   "mad_pct": 0.104,
+   "n": 3
+  },
+  "burst_span_p99_ms": {
+   "median": 2.17,
+   "mad_pct": 1.567,
+   "n": 3
+  },
+  "frame_gap_p99_ms": {
+   "median": 13.033,
+   "mad_pct": 1.535,
+   "n": 3
+  },
+  "fps": {
+   "median": 121.07,
+   "mad_pct": 0.058,
+   "n": 3
+  },
+  "sched_yield_per_s": {
+   "median": 2068238,
+   "mad_pct": 0.14,
+   "n": 3
+  }
+ }
+}

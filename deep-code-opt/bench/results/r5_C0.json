@@ -1,0 +1,129 @@
+{
+ "name": "r5_C0",
+ "pid": 114788,
+ "exe_sha": "3d28b9103c1d37cb",
+ "windows": [
+  {
+   "frames": 1458,
+   "fps": 121.5,
+   "temp_c": 62.0,
+   "sched_yield_per_s": 1076283,
+   "cycles_per_frame": {
+    "video": 10293235,
+    "capture": 85732,
+    "send": 309501,
+    "ctrl": 144236
+   },
+   "task_ms_per_frame": {
+    "video": 2.2388,
+    "capture": 0.0879,
+    "send": 0.1349,
+    "ctrl": 0.0435
+   },
+   "busy_pct": {
+    "video": 9.07,
+    "capture": 1.07,
+    "send": 1.64,
+    "ctrl": 0.26
+   },
+   "frame_gap_ms": {
+    "50": 8.346,
+    "95": 8.838,
+    "99": 9.506
+   },
+   "burst_span_ms": {
+    "50": 1.56,
+    "95": 1.67,
+    "99": 1.691
+   },
+   "net_pkts_per_s": 3932
+  },
+  {
+   "frames": 1454,
+   "fps": 121.17,
+   "temp_c": 63.0,
+   "sched_yield_per_s": 1982847,
+   "cycles_per_frame": {
+    "video": 18228392,
+    "capture": 81799,
+    "send": 321816,
+    "ctrl": 143758
+   },
+   "task_ms_per_frame": {
+    "video": 3.9139,
+    "capture": 0.0772,
+    "send": 0.1453,
+    "ctrl": 0.0419
+   },
+   "busy_pct": {
+    "video": 15.81,
+    "capture": 0.94,
+    "send": 1.76,
+    "ctrl": 0.25
+   },
+   "frame_gap_ms": {
+    "50": 8.307,
+    "95": 9.5,
+    "99": 13.563
+   },
+   "burst_span_ms": {
+    "50": 1.925,
+    "95": 2.085,
+    "99": 2.165
+   },
+   "net_pkts_per_s": 3925
+  }
+ ],
+ "summary": {
+  "video_task_ms_per_frame": {
+   "median": 3.0763499999999997,
+   "mad_pct": 27.225,
+   "n": 2
+  },
+  "video_busy_pct": {
+   "median": 12.440000000000001,
+   "mad_pct": 27.09,
+   "n": 2
+  },
+  "ctrl_task_ms_per_frame": {
+   "median": 0.0427,
+   "mad_pct": 1.874,
+   "n": 2
+  },
+  "video_cycles_per_frame": {
+   "median": 14260813.5,
+   "mad_pct": 27.822,
+   "n": 2
+  },
+  "ctrl_cycles_per_frame": {
+   "median": 143997.0,
+   "mad_pct": 0.166,
+   "n": 2
+  },
+  "burst_span_p50_ms": {
+   "median": 1.7425000000000002,
+   "mad_pct": 10.473,
+   "n": 2
+  },
+  "burst_span_p99_ms": {
+   "median": 1.928,
+   "mad_pct": 12.293,
+   "n": 2
+  },
+  "frame_gap_p99_ms": {
+   "median": 11.534500000000001,
+   "mad_pct": 17.586,
+   "n": 2
+  },
+  "fps": {
+   "median": 121.33500000000001,
+   "mad_pct": 0.136,
+   "n": 2
+  },
+  "sched_yield_per_s": {
+   "median": 1529565.0,
+   "mad_pct": 29.635,
+   "n": 2
+  }
+ }
+}

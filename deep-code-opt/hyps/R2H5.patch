@@ -1,0 +1,46 @@
+--- a/src/nvenc/nvenc_base.cpp
++++ b/src/nvenc/nvenc_base.cpp
+@@ -22,6 +22,28 @@
+ #include "src/config.h"
+ #include "src/logging.h"
+ #include "src/utility.h"
++
++// deep-code-opt helpers (hipoteses de espera do NVENC)
++#include <immintrin.h>
++#include <sys/prctl.h>
++#include <time.h>
++#include <cstring>
++namespace {
++  inline void relax_n(int n) {
++    for (int i = 0; i < n; ++i) {
++      _mm_pause();
++    }
++  }
++  inline void nap_ns(long ns) {
++    static thread_local bool slack_set = [] {
++      prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
++      return true;
++    }();
++    (void) slack_set;
++    timespec ts {0, ns};
++    clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, nullptr);
++  }
++}  // namespace
+ 
+ namespace {
+ 
+@@ -851,11 +873,13 @@
+     const uint32_t block_count = std::min(slices, MAX_OUTPUT_BLOCKS);
+     uint32_t blocks_sent = 0;
+     uint32_t bytes_sent = 0;
++    bool first_poll = true;
+ 
+     for (;;) {
+       NV_ENC_LOCK_BITSTREAM lock_bitstream = {.version = NV_ENC_LOCK_BITSTREAM_VER};
+       lock_bitstream.outputBitstream = output_bitstream;
+-      lock_bitstream.doNotWait = 1;
++      lock_bitstream.doNotWait = first_poll ? 0 : 1;
++      first_poll = false;
+       lock_bitstream.sliceOffsets = slice_offsets.data();
+ 
+       const auto status = nvenc->nvEncLockBitstream(encoder, &lock_bitstream);

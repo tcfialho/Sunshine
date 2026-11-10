@@ -1,0 +1,127 @@
+{
+ "round": "5",
+ "champ_loads": [
+  "C0",
+  "C1",
+  "C2",
+  "C3"
+ ],
+ "champ_median": {
+  "cpu": 3.070525,
+  "span50": 1.36075,
+  "span99": 1.93725,
+  "gap99": 11.2805,
+  "fps": 121.2925,
+  "yield_s": 1526784.25,
+  "ctrl": 0.042725
+ },
+ "noise_mad_pct": {
+  "cpu": 0.401,
+  "span50": 0.827,
+  "span99": 0.413,
+  "gap99": 1.569,
+  "fps": 0.052,
+  "yield_s": 0.457,
+  "ctrl": 0.059
+ },
+ "hyps": {
+  "R5H1": {
+   "decision": "REVERTE",
+   "delta_pct": {
+    "cpu": -1.531,
+    "span50": -13.059,
+    "span99": -0.775,
+    "gap99": -3.103,
+    "fps": -0.14,
+    "yield_s": -1.051,
+    "ctrl": 0.995
+   },
+   "refs": [
+    "C0",
+    "C1"
+   ],
+   "regressions": [
+    "span50"
+   ]
+  },
+  "R5H2": {
+   "decision": "REVERTE",
+   "delta_pct": {
+    "cpu": -76.188,
+    "span50": 11.8,
+    "span99": -1.007,
+    "gap99": -7.462,
+    "fps": -0.033,
+    "yield_s": -88.109,
+    "ctrl": -2.516
+   },
+   "refs": [
+    "C0",
+    "C1"
+   ],
+   "regressions": [
+    "span50"
+   ]
+  },
+  "R5H3": {
+   "decision": "ACEITA",
+   "delta_pct": {
+    "cpu": -75.554,
+    "span50": -1.01,
+    "span99": -1.773,
+    "gap99": -0.142,
+    "fps": -0.052,
+    "yield_s": -91.225,
+    "ctrl": 12.5,
+    "confirm_delta_cpu_pct": [
+     -74.711,
+     -74.479
+    ]
+   },
+   "refs": [
+    "C1",
+    "C2"
+   ],
+   "regressions": []
+  },
+  "R5H4": {
+   "decision": "REVERTE",
+   "delta_pct": {
+    "cpu": 0.883,
+    "span50": 28.753,
+    "span99": 2.107,
+    "gap99": 1.093,
+    "fps": -0.122,
+    "yield_s": 1.076,
+    "ctrl": 2.706
+   },
+   "refs": [
+    "C1",
+    "C2"
+   ],
+   "regressions": [
+    "span50",
+    "span99"
+   ]
+  },
+  "R5H5": {
+   "decision": "REVERTE",
+   "delta_pct": {
+    "cpu": -0.327,
+    "span50": -0.203,
+    "span99": -0.477,
+    "gap99": 4.724,
+    "fps": 0.082,
+    "yield_s": 1.498,
+    "ctrl": -0.129
+   },
+   "refs": [
+    "C2",
+    "C3"
+   ],
+   "regressions": [
+    "gap99"
+   ]
+  }
+ }
+}

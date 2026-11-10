@@ -1,0 +1,202 @@
+{
+ "R1H1": {
+  "id": "R1H1",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "syscall sched_yield a ~2M/s no poll de nvEncLockBitstream",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "ramo LOCK_BUSY: 16x PAUSE em vez de yield (sem syscall)"
+ },
+ "R1H2": {
+  "id": "R1H2",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "syscall sched_yield no poll",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "PAUSE x8 por poll; yield so a cada 64 polls (spin adaptativo)"
+ },
+ "R1H3": {
+  "id": "R1H3",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "syscall sched_yield no poll",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "yield so a cada 8o poll vazio, PAUSE nos demais"
+ },
+ "R1H4": {
+  "id": "R1H4",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:915 (encode_frame_in_blocks, yield apos frame incompleto)",
+  "bottleneck": "yield apos lock OK com frame incompleto (espera pela proxima fatia)",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "linha 915: 16x PAUSE em vez de yield"
+ },
+ "R1H5": {
+  "id": "R1H5",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:855-862 (init de NV_ENC_LOCK_BITSTREAM por iteracao)",
+  "bottleneck": "struct de ~1.5 KB reinicializada a cada poll (~2M/s)",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "hoist da inicializacao do NV_ENC_LOCK_BITSTREAM para fora do for(;;)"
+ },
+ "R2H1": {
+  "id": "R2H1",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "poll continuo queima CPU enquanto o NVENC codifica (~1.9 ms/frame)",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "clock_nanosleep 5 us + PR_SET_TIMERSLACK=1 no ramo LOCK_BUSY"
+ },
+ "R2H2": {
+  "id": "R2H2",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "poll continuo queima CPU",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "clock_nanosleep 15 us + timer slack 1 ns"
+ },
+ "R2H3": {
+  "id": "R2H3",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "poll antes da fatia poder estar pronta",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "nap 20 us ate 60% do tempo-ate-1a-fatia (EWMA por thread), depois PAUSE"
+ },
+ "R2H4": {
+  "id": "R2H4",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "poll continuo queima CPU",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "TPAUSE (WAITPKG) ~6000 ticks de TSC no ramo LOCK_BUSY"
+ },
+ "R2H5": {
+  "id": "R2H5",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (doNotWait do 1o poll por frame)",
+  "bottleneck": "o 1o poll de cada frame sempre volta BUSY (~1 ms de espera ativa)",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "1o lock de cada frame bloqueante (doNotWait=0), demais com doNotWait=1"
+ },
+ "R3H1": {
+  "id": "R3H1",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:888 (vector<uint8_t> block por fatia)",
+  "bottleneck": "alocacao+copia por fatia (mimalloc 1.4% + range-ctor)",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "vector dimensionado + memcpy em vez do construtor por iteradores"
+ },
+ "R3H2": {
+  "id": "R3H2",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:880 (leitura do bitstream de saida)",
+  "bottleneck": "cache-miss na 1a leitura do bitstream devolvido pelo driver",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "__builtin_prefetch do inicio do bloco antes da copia"
+ },
+ "R3H3": {
+  "id": "R3H3",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:874 (divisao por iteracao)",
+  "bottleneck": "divisao inteira (blocks_sent+1)*slices/block_count a cada poll/bloco",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "tabela de limites por bloco calculada uma vez antes do laco"
+ },
+ "R3H4": {
+  "id": "R3H4",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:856 (NV_ENC_LOCK_BITSTREAM na pilha)",
+  "bottleneck": "struct de ~1.5 KB sem alinhamento de linha (pode cruzar 25 linhas de cache)",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "alignas(64) no NV_ENC_LOCK_BITSTREAM"
+ },
+ "R3H5": {
+  "id": "R3H5",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:891 (std::max por bloco)",
+  "bottleneck": "max via chamada generica por bloco",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "forma com ternario (cmov) em vez de std::max"
+ },
+ "R4H1": {
+  "id": "R4H1",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "ramo LOCK_BUSY e o caminho quente, preditor pode errar a saida",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "__builtin_expect(busy, 1)"
+ },
+ "R4H2": {
+  "id": "R4H2",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:858 (encode_frame_in_blocks, ramo LOCK_BUSY)",
+  "bottleneck": "ramo LOCK_BUSY e o caminho quente",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "[[likely]] C++20 no ramo LOCK_BUSY"
+ },
+ "R4H3": {
+  "id": "R4H3",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:866 (nvenc_failed)",
+  "bottleneck": "chamada nvenc_failed no caminho nao-erro",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "__builtin_expect(nvenc_failed(status), 0)"
+ },
+ "R4H4": {
+  "id": "R4H4",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:870-915 (lock OK sem fatia nova)",
+  "bottleneck": "lock OK com nenhuma fatia nova repete todo o processamento do bloco",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "se !complete e numSlices igual ao anterior: unlock + yield sem entrar no laco de blocos"
+ },
+ "R4H5": {
+  "id": "R4H5",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:895 (bloco vazio)",
+  "bottleneck": "ramo block.empty() quase nunca tomado",
+  "evidence": "perf call-graph (session::video, base): __sched_yield 46.2% inclusivo (syscall+schedule) chamado de encode_frame_in_blocks nvenc_base.cpp:858-863; libnvidia-encode+0x2751e 12.0% self; sched_yield 1.97M/s",
+  "intervention": "__builtin_expect(block.empty(), 0)"
+ },
+ "R5H1": {
+  "id": "R5H1",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:886-895 (ramo LOCK_BUSY, campeao R2H3)",
+  "bottleneck": "R2H3 so poupa CPU ate a 1a fatia; as fatias 2-4 continuam em espera ativa",
+  "evidence": "re-perfil do campeao (base+R2H3): espera ativa continua dominante; R2H3 (nap ate 60% do tempo-ate-1a-fatia) deu -1.28%/-1.49%/-3.12% sem perder o sub-frame; R2H5 (lock bloqueante) -92% CPU mas perde sub-frame (span -63%)",
+  "intervention": "EWMA por indice de fatia (tempo da fatia anterior ate a proxima): nap 20 us ate 70% do previsto, depois PAUSE"
+ },
+ "R5H2": {
+  "id": "R5H2",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:886-895 e :950",
+  "bottleneck": "idem, e o yield apos lock parcial segue consumindo",
+  "evidence": "re-perfil do campeao (base+R2H3): espera ativa continua dominante; R2H3 (nap ate 60% do tempo-ate-1a-fatia) deu -1.28%/-1.49%/-3.12% sem perder o sub-frame; R2H5 (lock bloqueante) -92% CPU mas perde sub-frame (span -63%)",
+  "intervention": "EWMA por fatia, margem 85%, nap 20 us tambem no ramo parcial (linha 950)"
+ },
+ "R5H3": {
+  "id": "R5H3",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:886-895 e :950",
+  "bottleneck": "idem, margem mais agressiva",
+  "evidence": "re-perfil do campeao (base+R2H3): espera ativa continua dominante; R2H3 (nap ate 60% do tempo-ate-1a-fatia) deu -1.28%/-1.49%/-3.12% sem perder o sub-frame; R2H5 (lock bloqueante) -92% CPU mas perde sub-frame (span -63%)",
+  "intervention": "EWMA por fatia, margem 90%, nap 10 us (menor granularidade), tambem no ramo parcial"
+ },
+ "R5H4": {
+  "id": "R5H4",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:888 + espera (R2H3 + R3H1)",
+  "bottleneck": "sintese: R3H1 deu -6.7% CPU (vetor+memcpy) mas piorou cauda isolado",
+  "evidence": "re-perfil do campeao (base+R2H3): espera ativa continua dominante; R2H3 (nap ate 60% do tempo-ate-1a-fatia) deu -1.28%/-1.49%/-3.12% sem perder o sub-frame; R2H5 (lock bloqueante) -92% CPU mas perde sub-frame (span -63%)",
+  "intervention": "R2H3 (campeao) + memcpy em vez do ctor por iteradores"
+ },
+ "R5H5": {
+  "id": "R5H5",
+  "kind": "code",
+  "target": "src/nvenc/nvenc_base.cpp:866,907 (R2H3 + R4H3 + R4H4)",
+  "bottleneck": "sintese dos empates individuais (R4H3 -0.86%, R4H4 +0.14%) sobre o campeao",
+  "evidence": "re-perfil do campeao (base+R2H3): espera ativa continua dominante; R2H3 (nap ate 60% do tempo-ate-1a-fatia) deu -1.28%/-1.49%/-3.12% sem perder o sub-frame; R2H5 (lock bloqueante) -92% CPU mas perde sub-frame (span -63%)",
+  "intervention": "R2H3 + __builtin_expect no nvenc_failed + pular reprocessamento quando nao ha fatia nova"
+ }
+}

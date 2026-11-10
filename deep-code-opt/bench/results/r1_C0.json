@@ -1,0 +1,164 @@
+{
+ "name": "r1_C0",
+ "pid": 71086,
+ "exe_sha": "da2711c693fafe92",
+ "windows": [
+  {
+   "frames": 1818,
+   "fps": 121.2,
+   "temp_c": 62.0,
+   "sched_yield_per_s": 1821033,
+   "cycles_per_frame": {
+    "video": 17117098,
+    "capture": 84354,
+    "send": 313975,
+    "ctrl": 143514
+   },
+   "task_ms_per_frame": {
+    "video": 3.6754,
+    "capture": 0.0825,
+    "send": 0.1485,
+    "ctrl": 0.0431
+   },
+   "busy_pct": {
+    "video": 14.85,
+    "capture": 1.0,
+    "send": 1.8,
+    "ctrl": 0.26
+   },
+   "frame_gap_ms": {
+    "50": 8.332,
+    "95": 9.016,
+    "99": 12.878
+   },
+   "burst_span_ms": {
+    "50": 1.884,
+    "95": 2.047,
+    "99": 2.179
+   },
+   "net_pkts_per_s": 3926
+  },
+  {
+   "frames": 1814,
+   "fps": 120.93,
+   "temp_c": 62.0,
+   "sched_yield_per_s": 1950684,
+   "cycles_per_frame": {
+    "video": 18275362,
+    "capture": 87187,
+    "send": 312152,
+    "ctrl": 157025
+   },
+   "task_ms_per_frame": {
+    "video": 3.9413,
+    "capture": 0.0826,
+    "send": 0.1438,
+    "ctrl": 0.0459
+   },
+   "busy_pct": {
+    "video": 15.89,
+    "capture": 1.0,
+    "send": 1.74,
+    "ctrl": 0.28
+   },
+   "frame_gap_ms": {
+    "50": 8.337,
+    "95": 9.347,
+    "99": 12.604
+   },
+   "burst_span_ms": {
+    "50": 1.935,
+    "95": 2.107,
+    "99": 2.175
+   },
+   "net_pkts_per_s": 3902
+  },
+  {
+   "frames": 1814,
+   "fps": 120.93,
+   "temp_c": 62.0,
+   "sched_yield_per_s": 1945510,
+   "cycles_per_frame": {
+    "video": 18179022,
+    "capture": 84438,
+    "send": 295796,
+    "ctrl": 146139
+   },
+   "task_ms_per_frame": {
+    "video": 3.9205,
+    "capture": 0.0822,
+    "send": 0.1397,
+    "ctrl": 0.0451
+   },
+   "busy_pct": {
+    "video": 15.8,
+    "capture": 0.99,
+    "send": 1.69,
+    "ctrl": 0.27
+   },
+   "frame_gap_ms": {
+    "50": 8.32,
+    "95": 9.285,
+    "99": 13.341
+   },
+   "burst_span_ms": {
+    "50": 1.935,
+    "95": 2.102,
+    "99": 2.176
+   },
+   "net_pkts_per_s": 3917
+  }
+ ],
+ "summary": {
+  "video_task_ms_per_frame": {
+   "median": 3.9205,
+   "mad_pct": 0.531,
+   "n": 3
+  },
+  "video_busy_pct": {
+   "median": 15.8,
+   "mad_pct": 0.57,
+   "n": 3
+  },
+  "ctrl_task_ms_per_frame": {
+   "median": 0.0451,
+   "mad_pct": 1.774,
+   "n": 3
+  },
+  "video_cycles_per_frame": {
+   "median": 18179022,
+   "mad_pct": 0.53,
+   "n": 3
+  },
+  "ctrl_cycles_per_frame": {
+   "median": 146139,
+   "mad_pct": 1.796,
+   "n": 3
+  },
+  "burst_span_p50_ms": {
+   "median": 1.935,
+   "mad_pct": 0.0,
+   "n": 3
+  },
+  "burst_span_p99_ms": {
+   "median": 2.176,
+   "mad_pct": 0.046,
+   "n": 3
+  },
+  "frame_gap_p99_ms": {
+   "median": 12.878,
+   "mad_pct": 2.128,
+   "n": 3
+  },
+  "fps": {
+   "median": 120.93,
+   "mad_pct": 0.0,
+   "n": 3
+  },
+  "sched_yield_per_s": {
+   "median": 1945510,
+   "mad_pct": 0.266,
+   "n": 3
+  }
+ }
+}
