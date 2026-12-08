@@ -564,6 +564,10 @@ namespace cuda {
 
       packed_fb = gl::frame_buf_t::make(1);
       packed_fb.bind(&packed_tex[0], &packed_tex[0] + 1);
+      gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, packed_fb[0]);
+      const GLenum attachment = GL_COLOR_ATTACHMENT0;
+      gl::ctx.DrawBuffers(1, &attachment);
+      gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, 0);
 
       sw_format = AV_PIX_FMT_NV12;
       is_yuv444 = false;

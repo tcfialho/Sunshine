@@ -1607,9 +1607,6 @@ namespace egl {
   }
 
   void sws_t::draw_nv12_packed(bool cursor_area_only) {
-    GLenum attachment = GL_COLOR_ATTACHMENT0;
-    gl::ctx.DrawBuffers(1, &attachment);
-
     const auto &[scissor_x, scissor_y, scissor_w, scissor_h] = cursor_scissor;
     if (cursor_area_only) {
       gl::ctx.Enable(GL_SCISSOR_TEST);
@@ -1653,8 +1650,6 @@ namespace egl {
 
     gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
     gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, 0);
-
-    gl::ctx.Flush();
 
     return 0;
   }

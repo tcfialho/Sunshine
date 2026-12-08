@@ -29,6 +29,7 @@
 #include <netinet/in.h>
 #include <netinet/udp.h>
 #include <pwd.h>
+#include <sched.h>
 #include <sys/resource.h>  // For setpriority
 #include <sys/socket.h>
 
@@ -511,6 +512,44 @@ namespace platf {
         BOOST_LOG(debug) << "Unknown thread priority: "sv << std::to_underlying(priority);
         return;
     }
+
+#if !defined(__FreeBSD__)
+    if (priority == high || priority == critical) {
+      // Pin latency-critical threads to P-cores on hybrid Intel CPUs (avoid E-core stalls)
+      static const auto pcore_mask = []() -> std::pair<bool, cpu_set_t> {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        std::ifstream f("/sys/devices/cpu_core/cpus");
+        std::string spec;
+        if (!f || !std::getline(f, spec) || spec.empty()) {
+          return {false, set};
+        }
+        std::stringstream ss(spec);
+        std::string tok;
+        while (std::getline(ss, tok, ',')) {
+          auto dash = tok.find('-');
+          if (dash == std::string::npos) {
+            int c = std::stoi(tok);
+            if (c >= 0 && c < CPU_SETSIZE) {
+              CPU_SET(c, &set);
+            }
+          } else {
+            int a = std::stoi(tok.substr(0, dash));
+            int b = std::stoi(tok.substr(dash + 1));
+            for (int c = a; c <= b && c < CPU_SETSIZE; ++c) {
+              if (c >= 0) {
+                CPU_SET(c, &set);
+              }
+            }
+          }
+        }
+        return {CPU_COUNT(&set) > 0, set};
+      }();
+      if (pcore_mask.first) {
+        sched_setaffinity(0, sizeof(cpu_set_t), &pcore_mask.second);
+      }
+    }
+#endif
 
     g_autoptr(GError) err = nullptr;
     GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &err);

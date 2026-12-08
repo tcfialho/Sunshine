@@ -1840,8 +1840,8 @@ namespace stream {
               next_shard_to_send = x + 1;
 
               // Do pacing after sending the batch so the initial batch flies out immediately without delay.
-              // Pacing debt from the previous frame or rate limit overflow is compensated here.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || x + 1 == shards.size()) {
+              // Only sleep when the 1ms rate-limit budget is actually reached; avoid sleeping on small sub-frame slices.
+              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms) {
                 auto due = ratecontrol_frame_start +
                            std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
                              ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
