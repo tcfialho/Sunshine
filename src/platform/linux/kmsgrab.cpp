@@ -1558,8 +1558,8 @@ namespace platf {
        * @return Capture status after refreshing framebuffer and cursor state.
        */
       inline capture_e refresh(file_t *file, egl::surface_descriptor_t *sd, std::optional<std::chrono::steady_clock::time_point> &frame_timestamp) {
-        // Check for a change in HDR metadata
-        if (connector_id) {
+        // Check for a change in HDR metadata periodically (every 60 frames, always on first frame)
+        if (connector_id && (hdr_check_counter++ % 60 == 0)) {
           auto connector_props = card.cached_props(*connector_id, DRM_MODE_OBJECT_CONNECTOR);
           if (hdr_metadata_blob_id != card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
             BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
@@ -1567,7 +1567,10 @@ namespace platf {
           }
         }
 
-        plane_t plane = drmModeGetPlane(card.fd.el, plane_id);
+        plane_t plane = pending_plane ? std::move(pending_plane) : plane_t(drmModeGetPlane(card.fd.el, plane_id));
+        if (!plane) {
+          return capture_e::timeout;
+        }
         frame_timestamp = std::chrono::steady_clock::now();
         last_fb_id = plane->fb_id;
 
@@ -1629,7 +1632,11 @@ namespace platf {
        */
       bool has_new_framebuffer() {
         plane_t plane = drmModeGetPlane(card.fd.el, plane_id);
-        return !plane || plane->fb_id != last_fb_id;
+        if (!plane || plane->fb_id != last_fb_id) {
+          pending_plane = std::move(plane);
+          return true;
+        }
+        return false;
       }
 
       /**
@@ -1666,6 +1673,8 @@ namespace platf {
 
       int plane_id;  ///< Plane ID.
       std::uint32_t last_fb_id {};  ///< Framebuffer scanned out by the primary plane at the last capture.
+      plane_t pending_plane;  ///< Plane snapshot already fetched by has_new_framebuffer().
+      std::uint32_t hdr_check_counter {};  ///< Throttle periodic HDR connector property checks.
       int crtc_id;  ///< Crtc ID.
       int crtc_index;  ///< Crtc index.
 
