@@ -25,23 +25,16 @@ layout(location = 0) out float color;
 //
 // Writes the chroma plane of an NV12 frame into a single-channel texture, the way NVENC
 // reads it: one byte per pixel with U on even columns and V on odd columns.
+// Uses a single hardware-bilinear texture fetch midway between the pair's two luma texels
+// and computes only the channel (U or V) needed for this pixel.
 //--------------------------------------------------------------------------------------
 void main() {
   float x = gl_FragCoord.x - origin_x;
-  float chroma_column = floor(x * 0.5);
+  int xi = int(x);
 
-  // Same sampling as ConvertUV.frag, centered on this chroma column
-  float u_right = (2.0 * chroma_column + 1.0) * width_i;
-  float u_left = u_right - width_i;
-  vec3 rgb_left  = texture(image, vec2(u_left, uuv.z)).rgb;
-  vec3 rgb_right = texture(image, vec2(u_right, uuv.z)).rgb;
-  vec3 rgb       = (rgb_left + rgb_right) * 0.5;
+  float u_mid = (float(xi & ~1) + 0.5) * width_i;
+  vec3 rgb = texture(image, vec2(u_mid, uuv.z)).rgb;
 
-  float u = dot(color_vec_u.xyz, rgb) + color_vec_u.w;
-  float v = dot(color_vec_v.xyz, rgb) + color_vec_v.w;
-
-  u = u * range_uv.x + range_uv.y;
-  v = v * range_uv.x + range_uv.y;
-
-  color = mod(floor(x), 2.0) < 0.5 ? u : v;
+  vec4 cv = ((xi & 1) == 0) ? color_vec_u : color_vec_v;
+  color = (dot(cv.xyz, rgb) + cv.w) * range_uv.x + range_uv.y;
 }

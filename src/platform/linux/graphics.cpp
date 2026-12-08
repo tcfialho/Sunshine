@@ -1410,11 +1410,13 @@ namespace egl {
     // When only a sub-part of the image must be encoded...
     const bool copy = offset_x || offset_y || img.sd.width != in_width || img.sd.height != in_height;
     if (copy) {
-      auto framebuf = gl::frame_buf_t::make(1);
-      framebuf.bind(&texture, &texture + 1);
+      if (!copy_framebuffer.begin()) {
+        copy_framebuffer = gl::frame_buf_t::make(1);
+      }
+      copy_framebuffer.bind(&texture, &texture + 1);
 
       loaded_texture = tex[0];
-      framebuf.copy(0, loaded_texture, offset_x, offset_y, in_width, in_height);
+      copy_framebuffer.copy(0, loaded_texture, offset_x, offset_y, in_width, in_height);
     } else {
       loaded_texture = texture;
     }
@@ -1490,9 +1492,11 @@ namespace egl {
     const int copy_x1 = std::min(in_width, cursor_x1 + input_margin);
     const int copy_y1 = std::min(in_height, cursor_y1 + input_margin);
 
-    auto framebuf = gl::frame_buf_t::make(1);
-    framebuf.bind(&texture, &texture + 1);
-    gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, framebuf[0]);
+    if (!copy_framebuffer.begin()) {
+      copy_framebuffer = gl::frame_buf_t::make(1);
+    }
+    copy_framebuffer.bind(&texture, &texture + 1);
+    gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, copy_framebuffer[0]);
     gl::ctx.ReadBuffer(GL_COLOR_ATTACHMENT0);
     gl::ctx.BindTexture(GL_TEXTURE_2D, tex[0]);
     gl::ctx.CopyTexSubImage2D(GL_TEXTURE_2D, 0, copy_x0, copy_y0, copy_x0, copy_y0, copy_x1 - copy_x0, copy_y1 - copy_y0);
@@ -1577,8 +1581,34 @@ namespace egl {
       return -1;
     }
 
+    static constexpr std::string_view uv_interleaved_frag =
+      "#version 300 es\n"
+      "#ifdef GL_ES\n"
+      "precision highp float;\n"
+      "#endif\n"
+      "uniform sampler2D image;\n"
+      "uniform float width_i;\n"
+      "uniform float origin_x;\n"
+      "layout(shared) uniform ColorMatrix {\n"
+      "  vec4 color_vec_y;\n"
+      "  vec4 color_vec_u;\n"
+      "  vec4 color_vec_v;\n"
+      "  vec2 range_y;\n"
+      "  vec2 range_uv;\n"
+      "};\n"
+      "in vec3 uuv;\n"
+      "layout(location = 0) out float color;\n"
+      "void main() {\n"
+      "  float x = gl_FragCoord.x - origin_x;\n"
+      "  int xi = int(x);\n"
+      "  float u_mid = (float(xi & ~1) + 0.5) * width_i;\n"
+      "  vec3 rgb = texture(image, vec2(u_mid, uuv.z)).rgb;\n"
+      "  vec4 cv = ((xi & 1) == 0) ? color_vec_u : color_vec_v;\n"
+      "  color = (dot(cv.xyz, rgb) + cv.w) * range_uv.x + range_uv.y;\n"
+      "}\n"sv;
+
     auto vertex = gl::shader_t::compile(file_handler::read_file(SUNSHINE_SHADERS_DIR "/ConvertUV.vert"), GL_VERTEX_SHADER);
-    auto fragment = gl::shader_t::compile(file_handler::read_file(SUNSHINE_SHADERS_DIR "/ConvertUVInterleaved.frag"), GL_FRAGMENT_SHADER);
+    auto fragment = gl::shader_t::compile(uv_interleaved_frag, GL_FRAGMENT_SHADER);
     gl_drain_errors;
     if (vertex.has_right() || fragment.has_right()) {
       BOOST_LOG(error) << "ConvertUVInterleaved: "sv << (vertex.has_right() ? vertex.right() : fragment.right());

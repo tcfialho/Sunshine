@@ -891,10 +891,8 @@ namespace NVENC_NAMESPACE {
         const long pred_ns = ewma_slice[blocks_sent < MAX_OUTPUT_BLOCKS ? blocks_sent : MAX_OUTPUT_BLOCKS];
         if (el_ns < pred_ns * 90 / 100) {
           nap_ns(10000);
-        } else if (el_ns < pred_ns * 2 && el_ns < 1000000) {
-          relax_n(8);
         } else {
-          std::this_thread::yield();  // stall/IDR/4K: limita o spin e devolve o core (comportamento original)
+          nap_ns(5000);  // evita busy-spin/yield spam em pthread_mutex do libnvidia-encode
         }
         continue;
       }
@@ -960,7 +958,7 @@ namespace NVENC_NAMESPACE {
         if (el_t < ewma_slice[blocks_sent < MAX_OUTPUT_BLOCKS ? blocks_sent : MAX_OUTPUT_BLOCKS] * 90 / 100) {
           nap_ns(10000);
         } else {
-          std::this_thread::yield();
+          nap_ns(5000);
         }
       }
     }
