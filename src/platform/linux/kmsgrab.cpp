@@ -16,8 +16,11 @@
 // platform includes
 #include <drm_fourcc.h>
 #include <linux/dma-buf.h>
+#include <poll.h>
 #include <sys/capability.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
@@ -1067,6 +1070,10 @@ namespace platf {
           mem_type {mem_type} {
       }
 
+      ~display_t() override {
+        close_river_flip_notify();
+      }
+
       /**
        * @brief Initialize the base KMS capture state for the selected monitor.
        *
@@ -1232,6 +1239,7 @@ namespace platf {
                 BOOST_LOG(info) << "Found connector ID ["sv << connector.connector_id << ']';
 
                 connector_id = connector.connector_id;
+                connector_name = std::format("{}-{}", drmModeGetConnectorTypeName(connector.type), connector.index);
 
                 auto connector_props = card.connector_props(*connector_id);
                 hdr_metadata_blob_id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
@@ -1248,6 +1256,7 @@ namespace platf {
 
       // Neatly break from nested for loop
       break_loop:
+        connect_river_flip_notify();
 
         // Look for the cursor plane for this CRTC
         cursor_plane_id = -1;
@@ -1647,11 +1656,147 @@ namespace platf {
        *
        * @param last_capture Time the previous frame was captured.
        */
+      void close_river_flip_notify() {
+        if (flip_efd >= 0) {
+          close(flip_efd);
+          flip_efd = -1;
+        }
+        if (flip_sock >= 0) {
+          close(flip_sock);
+          flip_sock = -1;
+        }
+      }
+
+      void connect_river_flip_notify() {
+        close_river_flip_notify();
+        const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
+        std::string sock_path;
+        if (runtime_dir && runtime_dir[0] != '\0') {
+          sock_path = std::string(runtime_dir) + "/river-flip.sock";
+        } else {
+          sock_path = "/run/user/" + std::to_string(geteuid()) + "/river-flip.sock";
+        }
+        if (sock_path.size() >= sizeof(sockaddr_un::sun_path)) {
+          return;
+        }
+
+        int sfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (sfd < 0) {
+          return;
+        }
+
+        sockaddr_un addr {};
+        addr.sun_family = AF_UNIX;
+        std::memcpy(addr.sun_path, sock_path.data(), sock_path.size());
+
+        if (connect(sfd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0) {
+          close(sfd);
+          return;
+        }
+
+        const char *req_ptr = connector_name.empty() ? "" : connector_name.c_str();
+        const size_t req_len = connector_name.empty() ? 1 : connector_name.size();
+        if (::send(sfd, req_ptr, req_len, MSG_NOSIGNAL | MSG_DONTWAIT) < 0) {
+          close(sfd);
+          return;
+        }
+
+        pollfd pfd {sfd, POLLIN, 0};
+        if (poll(&pfd, 1, 50) <= 0 || !(pfd.revents & POLLIN)) {
+          close(sfd);
+          return;
+        }
+
+        char byte = 0;
+        iovec iov {&byte, 1};
+        union {
+          cmsghdr align;
+          char buf[CMSG_SPACE(sizeof(int))];
+        } ctrl {};
+        msghdr msg {};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ctrl.buf;
+        msg.msg_controllen = sizeof(ctrl.buf);
+
+        if (recvmsg(sfd, &msg, MSG_CMSG_CLOEXEC | MSG_DONTWAIT) <= 0) {
+          close(sfd);
+          return;
+        }
+
+        int received_efd = -1;
+        for (cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm != nullptr; cm = CMSG_NXTHDR(&msg, cm)) {
+          if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS && cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
+            const size_t n_fds = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            const auto *fds = reinterpret_cast<const int *>(CMSG_DATA(cm));
+            for (size_t i = 0; i < n_fds; ++i) {
+              if (received_efd < 0 && !(msg.msg_flags & MSG_CTRUNC)) {
+                received_efd = fds[i];
+              } else if (fds[i] >= 0) {
+                close(fds[i]);
+              }
+            }
+          }
+        }
+
+        if (received_efd < 0) {
+          close(sfd);
+          return;
+        }
+
+        flip_sock = sfd;
+        flip_efd = received_efd;
+        BOOST_LOG(info) << "KMS: using river flip eventfd for ["sv << (connector_name.empty() ? "default"sv : std::string_view {connector_name}) << ']';
+      }
+
       void wait_for_new_framebuffer(std::chrono::steady_clock::time_point last_capture) {
         const auto earliest = last_capture + delay * 3 / 4;
         const auto deadline = last_capture + delay * 5 / 4;
 
         std::this_thread::sleep_until(earliest);
+
+        if (flip_efd >= 0) {
+          while (true) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+              return;
+            }
+            const auto rem_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
+            timespec ts {
+              static_cast<time_t>(rem_ns / 1000000000LL),
+              static_cast<long>(rem_ns % 1000000000LL),
+            };
+            pollfd pfds[2] = {
+              {flip_efd, POLLIN, 0},
+              {flip_sock, POLLHUP | POLLERR, 0},
+            };
+            const int rc = ppoll(pfds, 2, &ts, nullptr);
+            if (rc < 0) {
+              if (errno == EINTR) {
+                continue;
+              }
+              close_river_flip_notify();
+              break;
+            }
+            if (rc == 0) {
+              return;
+            }
+            if (pfds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+              BOOST_LOG(info) << "KMS: river flip socket closed; falling back to scanout polling"sv;
+              close_river_flip_notify();
+              break;
+            }
+            if (pfds[0].revents & POLLIN) {
+              // Mandatory order: drain eventfd BEFORE drmModeGetPlane to prevent missed wakeups.
+              std::uint64_t count = 0;
+              (void) read(flip_efd, &count, sizeof(count));
+              if (has_new_framebuffer()) {
+                return;
+              }
+            }
+          }
+        }
+
         while (std::chrono::steady_clock::now() < deadline) {
           if (has_new_framebuffer()) {
             return;
@@ -1679,6 +1824,9 @@ namespace platf {
       int crtc_index;  ///< Crtc index.
 
       std::optional<uint32_t> connector_id;  ///< Connector ID.
+      std::string connector_name;  ///< Connector name (e.g. DP-1, eDP-1) for river flip bridge.
+      int flip_sock {-1};  ///< Control SEQPACKET socket to river-flip.sock.
+      int flip_efd {-1};  ///< Eventfd signaled by river on output buffer commit.
       std::optional<uint64_t> hdr_metadata_blob_id;  ///< HDR metadata blob ID.
 
       int cursor_plane_id;  ///< Cursor plane ID.
