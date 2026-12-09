@@ -1377,28 +1377,6 @@ namespace nvhttp {
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
 
-    if (rtsp_stream::session_count() == 0) {
-      // The display should be restored in case something fails as there are no other sessions.
-      revert_display_configuration = true;
-
-      // We want to prepare display only if there are no active sessions at
-      // the moment. This should be done before probing encoders as it could
-      // change the active displays.
-      display_device::configure_display(config::video, *launch_session);
-
-      // Probe encoders again before streaming to ensure our chosen
-      // encoder matches the active GPU (which could have changed
-      // due to hotplugging, driver crash, primary monitor change,
-      // or any number of other factors).
-      if (video::probe_encoders()) {
-        tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
-        tree.put("root.gamesession", 0);
-
-        return;
-      }
-    }
-
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
     if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
@@ -1410,11 +1388,38 @@ namespace nvhttp {
       return;
     }
 
+    const bool no_active_sessions {rtsp_stream::session_count() == 0};
+    if (no_active_sessions) {
+      // The display should be restored in case something fails as there are no other sessions.
+      revert_display_configuration = true;
+
+      // We want to prepare display only if there are no active sessions at
+      // the moment. This should be done before probing encoders as it could
+      // change the active displays.
+      display_device::configure_display(config::video, *launch_session);
+    }
+
     if (appid > 0) {
       auto err = proc::proc.execute((int) appid, launch_session);
       if (err) {
         tree.put("root.<xmlattr>.status_code", err);
         tree.put("root.<xmlattr>.status_message", "Failed to start the specified application");
+        tree.put("root.gamesession", 0);
+
+        return;
+      }
+    }
+
+    if (no_active_sessions) {
+      // Probe encoders after prep commands (which may switch active outputs/GPUs,
+      // e.g. hybrid iGPU -> dGPU virtual display) so the chosen encoder matches
+      // the active display's GPU.
+      if (video::probe_encoders()) {
+        if (appid > 0) {
+          proc::proc.terminate();
+        }
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
         tree.put("root.gamesession", 0);
 
         return;
