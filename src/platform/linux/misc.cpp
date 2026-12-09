@@ -1487,7 +1487,8 @@ namespace platf {
       return {};
     }
 
-    std::string result;
+    std::string active_result;
+    std::string connected_fallback;
     while (auto *entry = readdir(dir)) {
       if (strncmp(entry->d_name, "card", 4) != 0 || !isdigit(entry->d_name[4])) {
         continue;
@@ -1501,28 +1502,52 @@ namespace platf {
 
       auto *res = drmModeGetResources(fd);
       if (res) {
-        for (int i = 0; i < res->count_connectors && result.empty(); i++) {
+        bool has_connected = false;
+        bool has_active_crtc = false;
+        for (int i = 0; i < res->count_connectors && !has_active_crtc; i++) {
           auto *conn = drmModeGetConnector(fd, res->connectors[i]);
           if (conn) {
             if (conn->connection == DRM_MODE_CONNECTED) {
-              char *render = drmGetRenderDeviceNameFromFd(fd);
-              if (render) {
-                result = render;
-                free(render);
+              has_connected = true;
+              if (conn->encoder_id != 0) {
+                auto *enc = drmModeGetEncoder(fd, conn->encoder_id);
+                if (enc) {
+                  if (enc->crtc_id != 0) {
+                    auto *crtc = drmModeGetCrtc(fd, enc->crtc_id);
+                    if (crtc) {
+                      if (crtc->mode_valid != 0) {
+                        has_active_crtc = true;
+                      }
+                      drmModeFreeCrtc(crtc);
+                    }
+                  }
+                  drmModeFreeEncoder(enc);
+                }
               }
             }
             drmModeFreeConnector(conn);
           }
         }
+        if (has_active_crtc || (has_connected && connected_fallback.empty())) {
+          char *render = drmGetRenderDeviceNameFromFd(fd);
+          if (render) {
+            if (has_active_crtc) {
+              active_result = render;
+            } else if (connected_fallback.empty()) {
+              connected_fallback = render;
+            }
+            free(render);
+          }
+        }
         drmModeFreeResources(res);
       }
       close(fd);
-      if (!result.empty()) {
+      if (!active_result.empty()) {
         break;
       }
     }
     closedir(dir);
-    return result;
+    return !active_result.empty() ? active_result : connected_fallback;
 #else
     return {};
 #endif
