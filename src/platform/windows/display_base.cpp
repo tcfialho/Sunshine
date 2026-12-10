@@ -38,6 +38,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE : DWORD {
 } D3DKMT_GPU_PREFERENCE_QUERY_STATE;  ///< Alias for D3 DKMT GPU PREFERENCE QUERY STATE.
 
 #include "display.h"
+#include "intel_gpu_clock.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device.h"
@@ -139,6 +140,14 @@ namespace platf::dxgi {
     }
     display->display_refresh_rate_rounded = lround(display_refresh_rate_decimal);
     return 0;
+  }
+
+  UINT device_flags_for(IDXGIAdapter *adapter) {
+    DXGI_ADAPTER_DESC desc {};
+    if (adapter && SUCCEEDED(adapter->GetDesc(&desc)) && desc.VendorId == VENDOR_ID_INTEL) {
+      return D3D11_CREATE_DEVICE_FLAGS | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+    }
+    return D3D11_CREATE_DEVICE_FLAGS;
   }
 
   capture_e duplication_t::next_frame(DXGI_OUTDUPL_FRAME_INFO &frame_info, std::chrono::milliseconds timeout, resource_t::pointer *res_p) {
@@ -579,7 +588,7 @@ namespace platf::dxgi {
       adapter_p,
       D3D_DRIVER_TYPE_UNKNOWN,
       nullptr,
-      D3D11_CREATE_DEVICE_FLAGS,
+      device_flags_for(adapter_p),
       featureLevels,
       sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
       D3D11_SDK_VERSION,
@@ -598,6 +607,8 @@ namespace platf::dxgi {
 
     DXGI_ADAPTER_DESC adapter_desc;
     adapter->GetDesc(&adapter_desc);
+
+    intel_gpu_clock::set_capture_device(adapter_desc.VendorId, adapter_desc.DeviceId);
 
     auto description = utf_utils::to_utf8(adapter_desc.Description);
     BOOST_LOG(info)

@@ -26,6 +26,20 @@ namespace platf::dxgi {
   // You should have a debugger like WinDbg attached to receive debug messages.
   auto constexpr D3D11_CREATE_DEVICE_FLAGS = 0;  ///< Protocol or platform constant for d3 d11 create device flags.
 
+  constexpr UINT VENDOR_ID_INTEL = 0x8086;  ///< PCI vendor ID of Intel GPUs.
+
+  /**
+   * @brief Get the D3D11 device creation flags suited to a GPU.
+   *
+   * The Intel driver submits work from a thread of its own, and flushes spin until that thread catches up.
+   * Our capture and encoding threads outrank it, so it can be left without CPU time for more than 10 ms while
+   * they spin. Submitting from the calling thread avoids those stalls.
+   *
+   * @param adapter Adapter the device will be created on.
+   * @return Flags to pass to D3D11CreateDevice().
+   */
+  UINT device_flags_for(IDXGIAdapter *adapter);
+
   /**
    * @brief Release the COM or platform reference owned by the pointer.
    *

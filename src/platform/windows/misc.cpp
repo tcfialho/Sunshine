@@ -43,6 +43,7 @@
 #include <Shlwapi.h>
 
 // local includes
+#include "intel_gpu_clock.h"
 #include "misc.h"
 #include "nvprefs/nvprefs_interface.h"
 #include "src/entry_handler.h"
@@ -1183,6 +1184,9 @@ namespace platf {
     // Promote ourselves to high priority class
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 
+    // Capture and encoding alone never make an Intel GPU leave its idle clock
+    intel_gpu_clock::raise();
+
     // Modify NVIDIA control panel settings again, in case they have been changed externally since sunshine launch
     if (nvprefs_instance.load()) {
       if (!nvprefs_instance.owning_undo_file()) {
@@ -1258,6 +1262,8 @@ namespace platf {
   void streaming_will_stop() {
     // Demote ourselves back to normal priority class
     SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+
+    intel_gpu_clock::restore();
 
     // End our 0.5ms timer request
     if (used_nt_set_timer_resolution) {
