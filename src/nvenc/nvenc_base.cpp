@@ -25,16 +25,20 @@
 
 // deep-code-opt helpers (hipoteses de espera do NVENC)
 #include <immintrin.h>
-#include <sys/prctl.h>
-#include <time.h>
 #include <cstring>
+#include <thread>
+#if defined(__linux__)
+  #include <sys/prctl.h>
+  #include <time.h>
+#endif
 namespace {
   inline void relax_n(int n) {
     for (int i = 0; i < n; ++i) {
       _mm_pause();
     }
   }
-  inline void nap_ns(long ns) {
+  inline void nap_ns([[maybe_unused]] long ns) {
+#if defined(__linux__)
     // PR_SET_TIMERSLACK vale para a thread inteira (afeta tambem outros sleeps desta thread)
     static thread_local bool slack_set = [] {
       prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
@@ -43,6 +47,10 @@ namespace {
     (void) slack_set;
     timespec ts {0, ns};
     clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, nullptr);
+#else
+    // Windows nao dorme em escala de microssegundos de forma confiavel: cede a fatia.
+    std::this_thread::yield();
+#endif
   }
 }  // namespace
 
