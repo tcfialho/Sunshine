@@ -5,6 +5,7 @@
 #define INITGUID
 
 // standard includes
+#include <chrono>
 #include <format>
 #include <utility>
 
@@ -574,8 +575,13 @@ namespace platf::audio {
       // Refill the sample buffer if needed
       while (sample_buf_pos - std::begin(sample_buf) < sample_size) {
         auto capture_result = _fill_buffer();
-        if (capture_result == capture_e::timeout && continuous_audio) {
-          // Write silence to sample_buf
+        if (capture_result == capture_e::timeout) {
+          // WASAPI loopback delivers nothing while the endpoint is idle, so the RTP audio stream
+          // would stop on every pause. Linux backends always deliver samples, and some clients
+          // (Artemis) stay mute after such a gap. Emit real-time paced silence instead.
+          if (!is_silence_due()) {
+            return capture_result;
+          }
           std::fill_n(sample_buf_pos, sample_size, 0.0f);
           sample_buf_pos += sample_size;
         } else if (capture_result != capture_e::ok) {
@@ -666,6 +672,9 @@ namespace platf::audio {
       audio_client->GetDevicePeriod(&default_latency, nullptr);
       default_latency_ms = default_latency / 1000;
       continuous_audio = continuous;
+      frame_duration = std::chrono::microseconds {std::uint64_t {frame_size} * 1'000'000 / sample_rate};
+      last_capture_time = std::chrono::steady_clock::now();
+      next_silence_time.reset();
 
       std::uint32_t frames;
       status = audio_client->GetBufferSize(&frames);
@@ -768,7 +777,9 @@ namespace platf::audio {
         }
       }
 
-      status = WaitForSingleObjectEx(audio_event.get(), default_latency_ms, FALSE);
+      // Wake at least once per frame so idle silence can be paced in real time
+      const auto frame_wait_ms = std::max<REFERENCE_TIME>(1, std::chrono::duration_cast<std::chrono::milliseconds>(frame_duration).count());
+      status = WaitForSingleObjectEx(audio_event.get(), (DWORD) std::min(default_latency_ms, frame_wait_ms), FALSE);
       switch (status) {
         case WAIT_OBJECT_0:
           break;
@@ -821,6 +832,8 @@ namespace platf::audio {
         }
 
         sample_buf_pos += n;
+        last_capture_time = std::chrono::steady_clock::now();
+        next_silence_time.reset();
 
         audio_capture->ReleaseBuffer(block_aligned.audio_sample_size);
       }
@@ -853,6 +866,31 @@ namespace platf::audio {
     float *sample_buf_pos;  ///< Current write position in `sample_buf`.
     int channels;  ///< Number of channels in the capture format.
     bool continuous_audio;  ///< Whether audio packets continue during silence.
+    std::chrono::microseconds frame_duration {5000};  ///< Duration of one encoded audio frame.
+    std::chrono::steady_clock::time_point last_capture_time;  ///< When WASAPI last delivered samples.
+    std::optional<std::chrono::steady_clock::time_point> next_silence_time;  ///< When the next idle silence frame is due.
+
+    /**
+     * @brief Decide whether one silence frame should be emitted now while the endpoint is idle.
+     *
+     * @return True when a silence frame is due.
+     */
+    bool is_silence_due() {
+      constexpr auto SILENCE_GRACE = std::chrono::milliseconds {30};
+      constexpr auto MAX_SILENCE_BACKLOG = std::chrono::milliseconds {100};
+      const auto now = std::chrono::steady_clock::now();
+      if (now - last_capture_time < SILENCE_GRACE) {
+        return false;
+      }
+      if (!next_silence_time || now - *next_silence_time > MAX_SILENCE_BACKLOG) {
+        next_silence_time = now;
+      }
+      if (now < *next_silence_time) {
+        return false;
+      }
+      *next_silence_time += frame_duration;
+      return true;
+    }
     bool follows_default_device;  ///< Whether capture follows the default render device rather than an explicit sink.
 
     HANDLE mmcss_task_handle = nullptr;  ///< MMCSS task handle for the audio capture thread.
