@@ -973,7 +973,7 @@ namespace video {
         {"preset"s, &config::video.qsv.qsv_preset},
         {"forced_idr"s, 1},
         {"async_depth"s, 1},
-        {"low_delay_brc"s, 1},
+        {"low_delay_brc"s, 0},
         {"low_power"s, 1},
         {"recovery_point_sei"s, 0},
         {"pic_timing_sei"s, 0},
