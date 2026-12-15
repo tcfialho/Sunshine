@@ -284,7 +284,14 @@ namespace platf::dxgi {
           frame_pacing_group_frames = 0;
           status = capture_e::timeout;
         } else {
-          timer->sleep_for(sleep_period);
+          // Wake slightly early and finish with a short spin to eliminate ~0.3-1.0ms OS timer overshoot
+          constexpr auto SPIN_MARGIN = 800us;
+          if (sleep_period > SPIN_MARGIN) {
+            timer->sleep_for(sleep_period - SPIN_MARGIN);
+          }
+          while (std::chrono::steady_clock::now() < sleep_target) {
+            YieldProcessor();
+          }
           sleep_overshoot_logger.first_point(sleep_target);
           sleep_overshoot_logger.second_point_now_and_log();
 

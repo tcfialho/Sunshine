@@ -41,6 +41,7 @@
  */
 #define NTDDI_VERSION NTDDI_WIN10
 #include <Shlwapi.h>
+#include <avrt.h>
 
 // local includes
 #include "intel_gpu_clock.h"
@@ -1105,6 +1106,16 @@ namespace platf {
   }
 
   void adjust_thread_priority(thread_priority_e priority) {
+    struct mmcss_guard_t {
+      HANDLE handle = nullptr;
+      ~mmcss_guard_t() {
+        if (handle) {
+          AvRevertMmThreadCharacteristics(handle);
+        }
+      }
+    };
+    thread_local mmcss_guard_t mmcss_guard;
+
     int win32_priority;
 
     switch (priority) {
@@ -1123,6 +1134,14 @@ namespace platf {
       default:
         BOOST_LOG(error) << "Unknown thread priority: "sv << (int) priority;
         return;
+    }
+
+    if ((priority == thread_priority_e::high || priority == thread_priority_e::critical) && !mmcss_guard.handle) {
+      DWORD task_index = 0;
+      mmcss_guard.handle = AvSetMmThreadCharacteristicsA("Games", &task_index);
+      if (mmcss_guard.handle) {
+        AvSetMmThreadPriority(mmcss_guard.handle, priority == thread_priority_e::critical ? AVRT_PRIORITY_CRITICAL : AVRT_PRIORITY_HIGH);
+      }
     }
 
     if (!SetThreadPriority(GetCurrentThread(), win32_priority)) {
