@@ -4,11 +4,14 @@
  */
 // standard includes
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -86,10 +89,65 @@ namespace platf::intel_gpu_clock {
       set_range_fn set_range;  ///< zesFrequencySetRange.
     };
 
+    struct changed_domain_t {
+      handle_t domain;
+      freq_range_t previous;
+      double target;
+    };
+
     std::atomic<std::uint32_t> capture_device_id {0};
     std::mutex state_mutex;
+    std::condition_variable watchdog_cv;
+    bool watchdog_running = false;
+    std::thread watchdog_thread;
     int users = 0;  ///< Streams that asked for the raised clock. Protected by state_mutex.
-    std::vector<std::pair<handle_t, freq_range_t>> changed_domains;  ///< Ranges to restore. Protected by state_mutex.
+    std::vector<changed_domain_t> changed_domains;  ///< Ranges to restore. Protected by state_mutex.
+
+    const api_t *load_api();
+
+    void start_watchdog_locked() {
+      if (watchdog_running || changed_domains.empty()) {
+        return;
+      }
+      watchdog_running = true;
+      watchdog_thread = std::thread([]() {
+        std::unique_lock lock {state_mutex};
+        while (watchdog_running) {
+          if (watchdog_cv.wait_for(lock, std::chrono::seconds(5), []() {
+                return !watchdog_running;
+              })) {
+            break;
+          }
+          const auto *api = load_api();
+          if (!api) {
+            continue;
+          }
+          for (const auto &entry : changed_domains) {
+            freq_range_t current {};
+            if (api->get_range(entry.domain, &current) == 0 && current.min + 1.0 < entry.target) {
+              const freq_range_t raised {entry.target, entry.target};
+              if (api->set_range(entry.domain, &raised) == 0) {
+                BOOST_LOG(info) << "Intel GPU clock watchdog restored minimum clock from "sv << current.min << " to "sv << entry.target << " MHz"sv;
+              }
+            }
+          }
+        }
+      });
+    }
+
+    void stop_watchdog(std::unique_lock<std::mutex> &lock) {
+      if (!watchdog_running) {
+        return;
+      }
+      watchdog_running = false;
+      watchdog_cv.notify_all();
+      auto thread = std::move(watchdog_thread);
+      lock.unlock();
+      if (thread.joinable()) {
+        thread.join();
+      }
+      lock.lock();
+    }
 
     /**
      * @brief Get the file that remembers the original range, so it survives a crash while streaming.
@@ -189,7 +247,7 @@ namespace platf::intel_gpu_clock {
         std::filesystem::remove(state_file(), ec);
         return false;
       }
-      changed_domains.emplace_back(domain, previous);
+      changed_domains.push_back({domain, previous, target});
       BOOST_LOG(info) << "Intel GPU minimum clock raised from "sv << previous.min << " to "sv << target << " MHz while streaming"sv;
       return true;
     }
@@ -254,22 +312,24 @@ namespace platf::intel_gpu_clock {
            return api->get_domains(devices[0].first, count, out);
          })) {
       if (raise_domain(*api, domain)) {
+        start_watchdog_locked();
         break;
       }
     }
   }
 
   void restore() {
-    std::lock_guard lock {state_mutex};
+    std::unique_lock lock {state_mutex};
     if (users == 0 || --users > 0) {
       return;
     }
+    stop_watchdog(lock);
     if (changed_domains.empty()) {
       return;
     }
     bool restored = true;
-    for (auto &[domain, previous] : changed_domains) {
-      if (const auto result = load_api()->set_range(domain, &previous); result != 0) {
+    for (const auto &entry : changed_domains) {
+      if (const auto result = load_api()->set_range(entry.domain, &entry.previous); result != 0) {
         BOOST_LOG(warning) << "Couldn't restore the Intel GPU clock: "sv << result;
         restored = false;
       }

@@ -1142,6 +1142,51 @@ namespace platf {
       if (mmcss_guard.handle) {
         AvSetMmThreadPriority(mmcss_guard.handle, priority == thread_priority_e::critical ? AVRT_PRIORITY_CRITICAL : AVRT_PRIORITY_HIGH);
       }
+
+      // Prefer P-cores on hybrid Intel CPUs (e.g. Alder/Raptor Lake) to avoid E-core scheduling spikes
+      static const std::vector<ULONG> p_core_ids = []() -> std::vector<ULONG> {
+        ULONG needed = 0;
+        GetSystemCpuSetInformation(nullptr, 0, &needed, GetCurrentProcess(), 0);
+        if (needed == 0) {
+          return {};
+        }
+        std::vector<uint8_t> buf(needed);
+        if (!GetSystemCpuSetInformation(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buf.data()), needed, &needed, GetCurrentProcess(), 0)) {
+          return {};
+        }
+        BYTE min_eff = 255;
+        BYTE max_eff = 0;
+        for (ULONG off = 0; off < needed;) {
+          auto *info = reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buf.data() + off);
+          if (info->Size == 0) {
+            break;
+          }
+          if (info->Type == CpuSetInformation) {
+            min_eff = std::min(min_eff, info->CpuSet.EfficiencyClass);
+            max_eff = std::max(max_eff, info->CpuSet.EfficiencyClass);
+          }
+          off += info->Size;
+        }
+        if (min_eff >= max_eff) {
+          return {};  // Homogeneous CPU — no pinning needed
+        }
+        std::vector<ULONG> ids;
+        for (ULONG off = 0; off < needed;) {
+          auto *info = reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buf.data() + off);
+          if (info->Size == 0) {
+            break;
+          }
+          if (info->Type == CpuSetInformation && info->CpuSet.EfficiencyClass == max_eff) {
+            ids.push_back(info->CpuSet.Id);
+          }
+          off += info->Size;
+        }
+        return ids;
+      }();
+
+      if (!p_core_ids.empty()) {
+        SetThreadSelectedCpuSets(GetCurrentThread(), p_core_ids.data(), static_cast<ULONG>(p_core_ids.size()));
+      }
     }
 
     if (!SetThreadPriority(GetCurrentThread(), win32_priority)) {
