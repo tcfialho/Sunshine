@@ -179,6 +179,12 @@ namespace platf::dxgi {
    * Acquire a read-write lock, make the produced frame available to the capture thread, then wake the capture thread.
    */
   void wgc_capture_t::on_frame_arrived(winrt::Direct3D11CaptureFramePool const &sender, winrt::IInspectable const &) {
+    thread_local bool producer_boosted = []() {
+      platf::adjust_thread_priority(platf::thread_priority_e::high);
+      return true;
+    }();
+    (void) producer_boosted;
+
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame frame {nullptr};
     try {
       frame = sender.TryGetNextFrame();
@@ -187,14 +193,15 @@ namespace platf::dxgi {
       return;
     }
     if (frame != nullptr) {
+      winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame old_frame {nullptr};
       AcquireSRWLockExclusive(&frame_lock);
-      if (produced_frame) {
-        produced_frame.Close();
-      }
-
-      produced_frame = frame;
+      old_frame = std::move(produced_frame);
+      produced_frame = std::move(frame);
       ReleaseSRWLockExclusive(&frame_lock);
       WakeConditionVariable(&frame_present_cv);
+      if (old_frame) {
+        old_frame.Close();
+      }
     }
   }
 
@@ -242,10 +249,14 @@ namespace platf::dxgi {
   }
 
   int wgc_capture_t::set_cursor_visible(bool x) {
+    if (last_cursor_visible.has_value() && *last_cursor_visible == x) {
+      return 0;
+    }
     try {
       if (capture_session.IsCursorCaptureEnabled() != x) {
         capture_session.IsCursorCaptureEnabled(x);
       }
+      last_cursor_visible = x;
       return 0;
     } catch (winrt::hresult_error &) {
       return -1;
